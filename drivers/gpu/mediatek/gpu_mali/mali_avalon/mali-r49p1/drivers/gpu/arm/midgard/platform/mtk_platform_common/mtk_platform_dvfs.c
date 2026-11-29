@@ -13,6 +13,7 @@
 #include <csf/ipa_control/mali_kbase_csf_ipa_control_ex.h>
 #include <mtk_gpufreq.h>
 #include <mtk_gpu_utility.h>
+#include <ged_global.h>
 #include <platform/mtk_platform_common/mtk_platform_dvfs.h>
 
 #if IS_ENABLED(CONFIG_MALI_MIDGARD_DVFS) && \
@@ -311,6 +312,7 @@ void mtk_set_gpu_idle_time(unsigned int val){
 #if IS_ENABLED(CONFIG_MALI_MIDGARD_DVFS) && IS_ENABLED(CONFIG_MALI_MTK_DVFS_POLICY)
 int mtk_set_core_mask(u64 core_mask)
 {
+#ifdef CONFIG_MALI_DEVFREQ
 	struct kbase_device *kbdev = (struct kbase_device *)mtk_common_get_kbdev();
 	int ret = 0;
 
@@ -320,6 +322,9 @@ int mtk_set_core_mask(u64 core_mask)
 	// current_mask = kbdev->pm.backend.ca_cores_enabled;
 
 	return ret;
+#else
+	return 0;
+#endif
 }
 
 u64 mtk_common_get_system_timer(void)
@@ -372,14 +377,15 @@ static int mtk_dvfs_gpu_utilization_show(struct seq_file *m, void *v)
 
 	return 0;
 }
-DEFINE_PROC_SHOW_ATTRIBUTE(mtk_dvfs_gpu_utilization);
+DEFINE_SHOW_ATTRIBUTE(mtk_dvfs_gpu_utilization);
 
 int mtk_dvfs_procfs_init(struct kbase_device *kbdev, struct proc_dir_entry *parent)
 {
 	if (IS_ERR_OR_NULL(kbdev))
 		return -1;
 
-	proc_create(PROC_GPU_UTILIZATION, 0440, parent, &mtk_dvfs_gpu_utilization_proc_ops);
+	proc_create("utilization", 0444, parent, &mtk_dvfs_gpu_utilization_fops);
+	proc_create(PROC_GPU_UTILIZATION, 0444, parent, &mtk_dvfs_gpu_utilization_fops);
 
 	return 0;
 }
@@ -389,6 +395,7 @@ int mtk_dvfs_procfs_term(struct kbase_device *kbdev, struct proc_dir_entry *pare
 	if (IS_ERR_OR_NULL(kbdev))
 		return -1;
 
+	remove_proc_entry("utilization", parent);
 	remove_proc_entry(PROC_GPU_UTILIZATION, parent);
 
 	return 0;
@@ -418,11 +425,15 @@ int mtk_dvfs_init(struct kbase_device *kbdev)
 	ged_dvfs_cal_gpu_utilization_fp = mtk_common_cal_gpu_utilization;
 #endif /* CONFIG_MALI_MTK_DVFS_LOADING_MODE */
 	ged_dvfs_gpu_freq_commit_fp = mtk_common_ged_dvfs_commit;
+#if IS_ENABLED(CONFIG_MTK_GPUFREQ_V2)
 	ged_dvfs_gpu_freq_dual_commit_fp = mtk_common_ged_dvfs_dual_commit;
 	ged_dvfs_set_gpu_core_mask_fp = mtk_set_core_mask;
 	mtk_get_system_timer_fp = mtk_common_get_system_timer;
+#endif /* CONFIG_MTK_GPUFREQ_V2 */
 #endif /* CONFIG_MALI_MIDGARD_DVFS && CONFIG_MALI_MTK_DVFS_POLICY */
+#if IS_ENABLED(CONFIG_MTK_GPUFREQ_V2)
 	mtk_set_gpu_idle_fp = mtk_set_gpu_idle_time;
+#endif /* CONFIG_MTK_GPUFREQ_V2 */
 	return 0;
 }
 
@@ -438,10 +449,14 @@ int mtk_dvfs_term(struct kbase_device *kbdev)
 	ged_dvfs_cal_gpu_utilization_fp = NULL;
 #endif /* CONFIG_MALI_MTK_DVFS_LOADING_MODE */
 	ged_dvfs_gpu_freq_commit_fp = NULL;
+#if IS_ENABLED(CONFIG_MTK_GPUFREQ_V2)
 	ged_dvfs_gpu_freq_dual_commit_fp = NULL;
 	ged_dvfs_set_gpu_core_mask_fp = NULL;
+#endif /* CONFIG_MTK_GPUFREQ_V2 */
 #endif /* CONFIG_MALI_MIDGARD_DVFS && CONFIG_MALI_MTK_DVFS_POLICY */
+#if IS_ENABLED(CONFIG_MTK_GPUFREQ_V2)
 	mtk_set_gpu_idle_fp = NULL;
+#endif /* CONFIG_MTK_GPUFREQ_V2 */
 	return 0;
 }
 

@@ -222,6 +222,9 @@ void kbase_gator_hwcnt_term(struct kbase_gator_hwcnt_info *in_out_info, struct k
 	}
 
 	if (opaque_handles) {
+#if (KERNEL_VERSION(5, 0, 0) > LINUX_VERSION_CODE)
+		cancel_work_sync(&opaque_handles->dump_work);
+#else
 		// cancel_work_sync(&opaque_handles->dump_work);
 		if(!cancel_work(&opaque_handles->dump_work)) {
 			while(work_busy(&opaque_handles->dump_work)) {
@@ -237,6 +240,7 @@ void kbase_gator_hwcnt_term(struct kbase_gator_hwcnt_info *in_out_info, struct k
 			preempt_disable();
 			return;
 		}
+#endif
 		kbase_hwcnt_virtualizer_client_destroy(opaque_handles->hvcli);
 		kbase_hwcnt_dump_buffer_free(&opaque_handles->dump_buf);
 		kbase_hwcnt_enable_map_free(&opaque_handles->enable_map);

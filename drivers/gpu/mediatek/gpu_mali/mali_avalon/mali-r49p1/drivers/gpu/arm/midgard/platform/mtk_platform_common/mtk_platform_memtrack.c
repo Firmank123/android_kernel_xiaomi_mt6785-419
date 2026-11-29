@@ -90,14 +90,14 @@ out_lock_held:
 
 	return 0;
 }
-DEFINE_PROC_SHOW_ATTRIBUTE(mtk_gpu_memory);
+DEFINE_SHOW_ATTRIBUTE(mtk_gpu_memory);
 
 int mtk_memtrack_procfs_init(struct kbase_device *kbdev, struct proc_dir_entry *parent)
 {
 	if (IS_ERR_OR_NULL(kbdev))
 		return -1;
 
-	proc_create(PROC_GPU_MEMORY, 0444, parent, &mtk_gpu_memory_proc_ops);
+	proc_create(PROC_GPU_MEMORY, 0444, parent, &mtk_gpu_memory_fops);
 
 	return 0;
 }

@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-2.0
+
+KO_CODE_PATH := $(if $(filter /%,$(src)),,$(srctree)/)$(src)
+
+include $(KO_CODE_PATH)/Kbuild-mtk-custom-env
+
+mali_kbase-y += \
+	platform/$(MALI_PLATFORM_DIR)/mali_kbase_config_mt6785.o
+
+ccflags-y += \
+	-I$(srctree)/drivers/misc/mediatek/base/power/include \
+	-I$(srctree)/drivers/misc/mediatek/base/power/$(MTK_PLATFORM) \
+	-I$(srctree)/drivers/misc/mediatek/include/mt-plat \
+	-I$(srctree)/drivers/gpu/mediatek
+
+# Set interval to 9600-10000us (sama dengan r32p1 mt6785)
+ccflags-y += -DDEFAULT_PM_POWEROFF_TICK_SHADER=25

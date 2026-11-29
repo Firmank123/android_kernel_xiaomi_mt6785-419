@@ -53,4 +53,4 @@ mali_kbase-$(CONFIG_MALI_NO_MALI) += backend/gpu/mali_kbase_model_linux.o
 mali_kbase-$(CONFIG_MALI_NO_MALI) += backend/gpu/mali_kbase_model_dummy.o
 
 #GPU PMU
-+ccflags-y += -I$(src)/platform/mtk_platform_common/
+ccflags-y += -I$(KO_CODE_PATH)/platform/mtk_platform_common/
