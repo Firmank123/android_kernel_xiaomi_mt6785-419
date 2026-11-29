@@ -221,7 +221,6 @@ ifneq ($(CONFIG_MALI_CSF_SUPPORT),y)
         mali_kbase_kinstr_jm.o
 
     mali_kbase-$(CONFIG_SYNC_FILE) += \
-        mali_kbase_fence_ops.o \
         mali_kbase_fence.o
 endif
 
