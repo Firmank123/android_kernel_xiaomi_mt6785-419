@@ -274,18 +274,22 @@ struct page *kbase_mem_alloc_page(struct kbase_mem_pool *pool, const bool alloc_
 	dma_addr_t dma_addr;
 	uint i;
 
-	/* don't warn on higher order failures */
-	if (pool->order)
-		gfp |= GFP_HIGHUSER | __GFP_NOWARN;
-	else
+	/* don't warn or stall in direct reclaim/compaction on higher-order
+	 * allocations since callers immediately fall back to order-0 pages
+	 */
+	if (pool->order) {
+		gfp |= (GFP_HIGHUSER & ~__GFP_DIRECT_RECLAIM) |
+		       __GFP_NOWARN | __GFP_NORETRY;
+	} else {
 		gfp |= kbase_is_page_migration_enabled() ? GFP_HIGHUSER_MOVABLE : GFP_HIGHUSER;
-	/* Do not invoke OOM killer if allocation is done from the context of kernel thread */
-	if (alloc_from_kthread) {
+		/* Do not invoke OOM killer if allocation is done from the context of kernel thread */
+		if (alloc_from_kthread) {
 #if (KERNEL_VERSION(4, 13, 0) <= LINUX_VERSION_CODE)
-		gfp |= __GFP_RETRY_MAYFAIL;
+			gfp |= __GFP_RETRY_MAYFAIL;
 #else
-		gfp |= __GFP_REPEAT;
+			gfp |= __GFP_REPEAT;
 #endif
+		}
 	}
 
 	p = kbdev->mgm_dev->ops.mgm_alloc_page(kbdev->mgm_dev, pool->group_id, gfp, pool->order);
@@ -492,6 +496,11 @@ static unsigned long kbase_mem_pool_reclaim_count_objects(struct shrinker *s,
 	}
 	pool_size = kbase_mem_pool_size(pool);
 	kbase_mem_pool_unlock(pool);
+
+#if KERNEL_VERSION(4, 19, 0) <= LINUX_VERSION_CODE
+	if (!pool_size)
+		return SHRINK_EMPTY;
+#endif
 
 	return pool_size;
 }
