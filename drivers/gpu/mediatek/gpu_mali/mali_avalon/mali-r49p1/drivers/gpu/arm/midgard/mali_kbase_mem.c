@@ -3579,8 +3579,6 @@ struct kbase_va_region *kbase_jit_allocate(struct kbase_context *kctx,
 			kbase_jit_done_phys_increase(kctx, needed_pages);
 #endif /* MALI_JIT_PRESSURE_LIMIT_BASE */
 
-		kbase_gpu_vm_unlock_with_pmode_sync(kctx);
-
 		if (ret) {
 			/*
 			 * An update to an allocation from the pool failed,
@@ -3593,7 +3591,8 @@ struct kbase_va_region *kbase_jit_allocate(struct kbase_context *kctx,
 				info->va_pages, info->commit_pages);
 #if MALI_JIT_PRESSURE_LIMIT_BASE
 			/* Undo the early change made to the recycled JIT
-			 * region's estimate of used_pages.
+			 * region's estimate of used_pages before exposing
+			 * it back to the shrinker.
 			 */
 			if (!ignore_pressure_limit) {
 				kbase_jit_report_update_pressure(kctx, reg, 0,
@@ -3601,15 +3600,22 @@ struct kbase_va_region *kbase_jit_allocate(struct kbase_context *kctx,
 			}
 #endif /* MALI_JIT_PRESSURE_LIMIT_BASE */
 			mutex_lock(&kctx->jit_evict_lock);
-			if (list_empty(&reg->gpu_alloc->evict_node)) {
+			list_move(&reg->jit_node, &kctx->jit_pool_head);
+			if ((reg->flags & KBASE_REG_DONT_NEED) &&
+			    list_empty(&reg->gpu_alloc->evict_node)) {
 				list_add(&reg->gpu_alloc->evict_node, &kctx->evict_list);
 				atomic_add(reg->gpu_alloc->nents, &kctx->evict_nents);
 			}
-			list_move(&reg->jit_node, &kctx->jit_pool_head);
 			mutex_unlock(&kctx->jit_evict_lock);
+
+			if (!(reg->flags & KBASE_REG_DONT_NEED))
+				kbase_mem_evictable_make(reg->gpu_alloc);
+
+			kbase_gpu_vm_unlock_with_pmode_sync(kctx);
 			reg = NULL;
 			goto end;
 		} else {
+			kbase_gpu_vm_unlock_with_pmode_sync(kctx);
 			/* A suitable JIT allocation existed on the evict list, so we need
 			 * to make sure that the NOT_MOVABLE property is cleared.
 			 */

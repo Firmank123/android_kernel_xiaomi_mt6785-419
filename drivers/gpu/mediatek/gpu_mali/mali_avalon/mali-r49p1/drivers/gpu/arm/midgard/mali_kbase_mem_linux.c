@@ -996,8 +996,10 @@ bool kbase_mem_evictable_unmake(struct kbase_mem_phy_alloc *gpu_alloc)
 	 * First remove the allocation from the eviction list as it's no
 	 * longer eligible for eviction.
 	 */
-	WARN_ON(atomic_sub_return(gpu_alloc->nents, &kctx->evict_nents) < 0);
-	list_del_init(&gpu_alloc->evict_node);
+	if (!list_empty(&gpu_alloc->evict_node)) {
+		WARN_ON(atomic_sub_return(gpu_alloc->nents, &kctx->evict_nents) < 0);
+		list_del_init(&gpu_alloc->evict_node);
+	}
 	mutex_unlock(&kctx->jit_evict_lock);
 
 	if (gpu_alloc->evicted == 0) {
