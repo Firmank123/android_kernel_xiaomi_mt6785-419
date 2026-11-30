@@ -58,7 +58,7 @@ int kbase_gpuprops_get_curr_config_props(struct kbase_device *kbdev,
 {
 	struct kbase_current_config_regdump curr_config_regdump;
 	int err;
-#if IS_ENABLED(CONFIG_MALI_MTK_COMMON)
+#if IS_ENABLED(CONFIG_MALI_MTK_COMMON) && !defined(CONFIG_MACH_MT6768) && !defined(CONFIG_MACH_MT6785)
 	u64 force_shader_present = 0;
 #endif /* CONFIG_MALI_MTK_COMMON */
 
@@ -82,7 +82,7 @@ int kbase_gpuprops_get_curr_config_props(struct kbase_device *kbdev,
 
 	curr_config->shader_present = curr_config_regdump.shader_present;
 
-#if IS_ENABLED(CONFIG_MALI_MTK_COMMON)
+#if IS_ENABLED(CONFIG_MALI_MTK_COMMON) && !defined(CONFIG_MACH_MT6768) && !defined(CONFIG_MACH_MT6785)
 	/* MTK Modify: Force to set current shader_present. */
 #if IS_ENABLED(CONFIG_MTK_GPUFREQ_V2)
 	force_shader_present = mtk_common_gpufreq_bringup() ?
@@ -232,7 +232,7 @@ static int kbase_gpuprops_get_props(struct kbase_device *kbdev)
 	struct kbasep_gpuprops_regdump *regdump;
 
 	int i, err;
-#if IS_ENABLED(CONFIG_MALI_MTK_COMMON)
+#if IS_ENABLED(CONFIG_MALI_MTK_COMMON) && !defined(CONFIG_MACH_MT6768) && !defined(CONFIG_MACH_MT6785)
 	u64 force_shader_present = 0;
 #endif /* CONFIG_MALI_MTK_COMMON */
 
@@ -249,7 +249,7 @@ static int kbase_gpuprops_get_props(struct kbase_device *kbdev)
 
 	gpu_props->shader_present = regdump->shader_present;
 
-#if IS_ENABLED(CONFIG_MALI_MTK_COMMON)
+#if IS_ENABLED(CONFIG_MALI_MTK_COMMON) && !defined(CONFIG_MACH_MT6768) && !defined(CONFIG_MACH_MT6785)
 	/* MTK Modify: Force to set current shader_present. */
 #if IS_ENABLED(CONFIG_MTK_GPUFREQ_V2)
 	force_shader_present = mtk_common_gpufreq_bringup() ?

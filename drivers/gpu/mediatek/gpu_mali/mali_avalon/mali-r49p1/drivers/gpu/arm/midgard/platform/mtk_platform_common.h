@@ -59,6 +59,13 @@ void mtk_common_pm_mfg_active(void);
 void mtk_common_pm_mfg_idle(void);
 
 void mtk_common_debug(enum mtk_common_debug_types type, struct kbase_context *kctx, u64 hook_point);
+#if !IS_ENABLED(CONFIG_MTK_GPUFREQ_V2) && (defined(CONFIG_MACH_MT6785) || defined(CONFIG_MACH_MT6768))
+static inline int mt_gpufreq_bringup(void)
+{
+	return 0;
+}
+#endif
+
 int mtk_common_gpufreq_bringup(void);
 int mtk_common_gpufreq_commit(int opp_idx);
 int mtk_common_gpufreq_dual_commit(int gpu_oppidx, int stack_oppidx);

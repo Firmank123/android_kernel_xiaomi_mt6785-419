@@ -401,4 +401,12 @@ static inline long kbase_pin_user_pages_remote(struct task_struct *tsk, struct m
 #define __maybe_unused __attribute__((unused))
 #endif
 
+#ifndef MIN
+#define MIN(x, y) ((x) < (y) ? (x) : (y))
+#endif
+
+#ifndef MAX
+#define MAX(x, y) ((x) > (y) ? (x) : (y))
+#endif
+
 #endif /* _VERSION_COMPAT_DEFS_H_ */
