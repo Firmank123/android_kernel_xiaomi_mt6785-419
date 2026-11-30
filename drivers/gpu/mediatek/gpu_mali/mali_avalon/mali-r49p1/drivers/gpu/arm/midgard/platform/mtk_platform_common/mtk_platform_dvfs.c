@@ -26,16 +26,18 @@
 #if IS_ENABLED(CONFIG_PROC_FS)
 /* name of the proc entry */
 #define	PROC_GPU_UTILIZATION "gpu_utilization"
-static DEFINE_MUTEX(gpu_utilization_lock);
 #endif
 
 #if IS_ENABLED(CONFIG_MALI_MIDGARD_DVFS) && IS_ENABLED(CONFIG_MALI_MTK_DVFS_POLICY)
+static DEFINE_SPINLOCK(dvfs_util_lock);
 static unsigned int current_util_active;
 static unsigned int current_util_3d;
 static unsigned int current_util_ta;
 static unsigned int current_util_compute;
+#if MALI_USE_CSF
 static unsigned int current_util_iter;
 static unsigned int current_util_mcu;
+#endif
 #endif
 
 #if IS_ENABLED(CONFIG_MALI_MTK_DVFS_LOADING_MODE) && \
@@ -108,22 +110,22 @@ void mtk_common_update_gpu_utilization(void)
 
 int mtk_common_get_util_active(void)
 {
-	return current_util_active;
+	return READ_ONCE(current_util_active);
 }
 
 int mtk_common_get_util_3d(void)
 {
-	return current_util_3d;
+	return READ_ONCE(current_util_3d);
 }
 
 int mtk_common_get_util_ta(void)
 {
-	return current_util_ta;
+	return READ_ONCE(current_util_ta);
 }
 
 int mtk_common_get_util_compute(void)
 {
-	return current_util_compute;
+	return READ_ONCE(current_util_compute);
 }
 
 #if IS_ENABLED(CONFIG_MALI_MTK_DVFS_LOADING_MODE)
@@ -220,36 +222,55 @@ void mtk_common_cal_gpu_utilization(unsigned int *pui32Loading,
 #else // MALI_USE_CSF
 
 	struct kbase_device *kbdev = (struct kbase_device *)mtk_common_get_kbdev();
-	int utilisation, util_gl_share;
-	int util_cl_share[2];
-	int busy;
-	struct kbasep_pm_metrics *diff;
+	unsigned int utilisation, util_3d, util_ta, util_compute;
+	struct kbasep_pm_metrics diff;
 #if IS_ENABLED(CONFIG_MALI_MTK_DVFS_LOADING_MODE)
 	struct GpuUtilization_Ex *util_ex = (struct GpuUtilization_Ex *) Util_Ex;
 #endif
-	unsigned long long delta_time;
+	u64 delta_time;
+	unsigned long flags;
 
-	KBASE_DEBUG_ASSERT(kbdev != NULL);
+	if (IS_ERR_OR_NULL(kbdev)) {
+		if (pui32Loading)
+			*pui32Loading = 0;
+		if (pui32Idle)
+			*pui32Idle = 100;
+		return;
+	}
 
-	diff = &kbdev->pm.backend.metrics.dvfs_diff;
+	spin_lock_irqsave(&dvfs_util_lock, flags);
+	kbase_pm_get_dvfs_metrics(kbdev, &kbdev->pm.backend.metrics.dvfs_last, &diff);
 
-	kbase_pm_get_dvfs_metrics(kbdev, &kbdev->pm.backend.metrics.dvfs_last, diff);
+	delta_time = max_t(u64, (u64)diff.time_busy + (u64)diff.time_idle, 1ULL);
+	utilisation = (unsigned int)min_t(u64, (100ULL * diff.time_busy) / delta_time, 100ULL);
+	util_3d = (unsigned int)min_t(u64, (100ULL * diff.busy_gl_plus[0]) / delta_time, 100ULL);
+	util_ta = (unsigned int)min_t(u64,
+			(100ULL * ((u64)diff.busy_gl_plus[1] + diff.busy_gl_plus[2])) / delta_time,
+			100ULL);
+	util_compute = (unsigned int)min_t(u64,
+			(100ULL * ((u64)diff.busy_cl[0] + diff.busy_cl[1])) / delta_time,
+			100ULL);
 
-	delta_time = max(diff->time_busy + diff->time_idle, 1u);
-	utilisation = (100 * diff->time_busy) / delta_time;
-	busy = max(diff->busy_gl + diff->busy_cl[0] + diff->busy_cl[1], 1u);
-	util_gl_share = (100 * diff->busy_gl) / busy;
-	util_cl_share[0] = (100 * diff->busy_cl[0]) / busy;
-	util_cl_share[1] = (100 * diff->busy_cl[1]) / busy;
+	if (!mtk_common_pm_is_mfg_active() && utilisation == 0) {
+		util_3d = 0;
+		util_ta = 0;
+		util_compute = 0;
+	}
+
+	WRITE_ONCE(current_util_active, utilisation);
+	WRITE_ONCE(current_util_3d, util_3d);
+	WRITE_ONCE(current_util_ta, util_ta);
+	WRITE_ONCE(current_util_compute, util_compute);
+	spin_unlock_irqrestore(&dvfs_util_lock, flags);
 
 #if IS_ENABLED(CONFIG_MALI_MTK_DVFS_LOADING_MODE)
-	util_ex->util_active = utilisation;
-	util_ex->util_3d = (100 * diff->busy_gl_plus[0]) / delta_time;
-	util_ex->util_ta = (100 * (diff->busy_gl_plus[1]+diff->busy_gl_plus[2])) /
-		delta_time;
-	util_ex->util_compute = (100 * (diff->busy_cl[0]+diff->busy_cl[1])) /
-		delta_time;
-	util_ex->delta_time = delta_time << 8;   // 8 = KBASE_PM_TIME_SHIFT
+	if (util_ex) {
+		util_ex->util_active = utilisation;
+		util_ex->util_3d = util_3d;
+		util_ex->util_ta = util_ta;
+		util_ex->util_compute = util_compute;
+		util_ex->delta_time = delta_time << 8;   // 8 = KBASE_PM_TIME_SHIFT
+	}
 #endif
 
 	if (pui32Loading)
@@ -257,21 +278,6 @@ void mtk_common_cal_gpu_utilization(unsigned int *pui32Loading,
 
 	if (pui32Idle)
 		*pui32Idle = 100 - utilisation;
-
-	if (utilisation < 0 || util_gl_share < 0 ||
-	    util_cl_share[0] < 0 || util_cl_share[1] < 0) {
-		utilisation = 0;
-		util_gl_share = 0;
-		util_cl_share[0] = 0;
-		util_cl_share[1] = 0;
-	} else {
-		current_util_active = utilisation;
-		current_util_3d = (100 * diff->busy_gl_plus[0]) / delta_time;
-		current_util_ta = (100 * (diff->busy_gl_plus[1]+diff->busy_gl_plus[2])) /
-			delta_time;
-		current_util_compute = (100 * (diff->busy_cl[0]+diff->busy_cl[1])) /
-			delta_time;
-	}
 #endif /* MALI_USE_CSF */
 }
 
@@ -334,6 +340,9 @@ u64 mtk_common_get_system_timer(void)
 	bool gpu_ready;
 	unsigned long flags;
 
+	if (IS_ERR_OR_NULL(kbdev))
+		return 0;
+
 	/* need to lock for using function point */
 	spin_lock_irqsave(&kbdev->hwaccess_lock, flags);
 
@@ -354,10 +363,6 @@ static int mtk_dvfs_gpu_utilization_show(struct seq_file *m, void *v)
 #if IS_ENABLED(CONFIG_MALI_MIDGARD_DVFS) && IS_ENABLED(CONFIG_MALI_MTK_DVFS_POLICY)
 	unsigned int cur_opp_idx;
 
-	mutex_lock(&gpu_utilization_lock);
-
-	mtk_common_update_gpu_utilization();
-
 #if defined(CONFIG_MTK_GPUFREQ_V2)
 	cur_opp_idx = mtk_common_gpufreq_bringup() ?
 		0 : gpufreq_get_cur_oppidx(TARGET_DEFAULT);
@@ -367,10 +372,9 @@ static int mtk_dvfs_gpu_utilization_show(struct seq_file *m, void *v)
 #endif /* CONFIG_MTK_GPUFREQ_V2 */
 
 	seq_printf(m, "ACTIVE=%u 3D/TA/COMPUTE=%u/%u/%u OPP_IDX=%u MFG_PWR=%d\n",
-	           current_util_active, current_util_3d, current_util_ta,
-	           current_util_compute, cur_opp_idx, mtk_common_pm_is_mfg_active());
-
-	mutex_unlock(&gpu_utilization_lock);
+	           READ_ONCE(current_util_active), READ_ONCE(current_util_3d),
+	           READ_ONCE(current_util_ta), READ_ONCE(current_util_compute),
+	           cur_opp_idx, mtk_common_pm_is_mfg_active());
 #else
 	seq_puts(m, "GPU DVFS doesn't be enabled\n");
 #endif
