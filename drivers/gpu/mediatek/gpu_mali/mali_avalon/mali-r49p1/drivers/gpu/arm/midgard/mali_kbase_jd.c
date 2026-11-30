@@ -950,9 +950,7 @@ static bool jd_submit_atom(struct kbase_context *const kctx,
 	katom->work_id = atomic_inc_return(&jctx->work_id);
 	trace_gpu_job_enqueue(kctx->id, katom->work_id,
 			      kbasep_map_core_reqs_to_string(katom->core_req));
-#endif
-
-#if defined(CONFIG_MALI_MTK_GPU_BM_JM)
+#elif defined(CONFIG_MALI_MTK_GPU_BM_JM)
 	katom->work_id = atomic_inc_return(&jctx->work_id);
 #endif
 
@@ -1024,6 +1022,9 @@ int kbase_jd_submit(struct kbase_context *kctx, void __user *user_addr, u32 nr_a
 			"Stride %u passed to job_submit isn't supported by the kernel\n", stride);
 		return -EINVAL;
 	}
+
+	BUILD_BUG_ON(sizeof(struct base_jd_atom_v2) != 56);
+	BUILD_BUG_ON(sizeof(struct base_jd_atom) != 64);
 
 	if (nr_atoms > BASE_JD_ATOM_COUNT) {
 		dev_dbg(kbdev->dev, "Invalid attempt to submit %u atoms at once for kctx %d_%d",

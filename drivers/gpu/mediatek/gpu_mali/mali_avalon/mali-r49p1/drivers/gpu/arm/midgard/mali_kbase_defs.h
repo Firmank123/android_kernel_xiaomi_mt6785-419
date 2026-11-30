@@ -708,6 +708,16 @@ struct job_status_qos {
 	phys_addr_t phyaddr;
 	size_t size;
 };
+
+struct v1_data {
+	u32 version;
+	u32 ctx;
+	u32 frame;
+	u32 job;
+	u32 freq;
+	u32 bw;
+	u32 pbw;
+};
 #endif
 #endif /* CONFIG_MALI_MTK_GPU_BM_JM */
 

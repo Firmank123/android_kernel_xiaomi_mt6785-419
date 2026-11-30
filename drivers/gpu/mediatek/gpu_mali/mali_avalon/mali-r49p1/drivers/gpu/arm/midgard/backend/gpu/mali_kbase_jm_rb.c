@@ -42,7 +42,7 @@
 
 #if defined(CONFIG_MALI_MTK_GPU_BM_JM)
 #include <gpu_bm.h>
-#include <ged_gpu_bm.h>
+static atomic_t qos_frame_nr = ATOMIC_INIT(0);
 #endif
 
 /**
@@ -1367,14 +1367,6 @@ void kbase_gpu_complete_hw(struct kbase_device *kbdev, unsigned int js, u32 comp
 									   sizeof(js_string)),
 					       ktime_to_ns(*end_timestamp),
 					       (u32)next_katom->kctx->id, 0, next_katom->work_id);
-#if defined(CONFIG_MALI_MTK_GPU_BM_JM)
-			if(js == 0) {
-				kbdev->v1->ctx = (u32)next_katom->kctx->id;
-				kbdev->v1->job = next_katom->work_id;
-				kbdev->v1->frame = (u32)qos_get_frame_nr();
-				kbdev->v1->freq = js;
-			}
-#endif
 		} else {
 			char js_string[16];
 
@@ -1386,19 +1378,16 @@ void kbase_gpu_complete_hw(struct kbase_device *kbdev, unsigned int js, u32 comp
 #endif
 
 #if defined(CONFIG_MALI_MTK_GPU_BM_JM)
-	{
+	if (js == 0 && kbdev->v1) {
 		/* The atom in the HEAD */
-		struct kbase_jd_atom *next_katom = kbase_gpu_inspect(kbdev, js,
-									0);
+		struct kbase_jd_atom *next_katom = kbase_gpu_inspect(kbdev, js, 0);
 
-		if (next_katom && next_katom->gpu_rb_state ==
-						KBASE_ATOM_GPU_RB_SUBMITTED) {
-			if (js == 0) {
-				kbdev->v1->ctx = (u32)next_katom->kctx->id;
-				kbdev->v1->job = next_katom->work_id;
-				kbdev->v1->frame = (u32)qos_get_frame_nr();
-				kbdev->v1->freq = js;
-			}
+		if (next_katom && next_katom->gpu_rb_state == KBASE_ATOM_GPU_RB_SUBMITTED) {
+			writel((u32)next_katom->kctx->id, (void __iomem *)&kbdev->v1->ctx);
+			writel((u32)next_katom->work_id, (void __iomem *)&kbdev->v1->job);
+			writel((u32)atomic_inc_return(&qos_frame_nr),
+			       (void __iomem *)&kbdev->v1->frame);
+			writel(js, (void __iomem *)&kbdev->v1->freq);
 		}
 	}
 #endif

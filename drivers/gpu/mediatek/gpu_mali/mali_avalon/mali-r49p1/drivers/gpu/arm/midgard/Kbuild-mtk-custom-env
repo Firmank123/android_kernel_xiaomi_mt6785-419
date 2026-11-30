@@ -22,6 +22,7 @@ CONFIG_MALI_TRACE_POWER_GPU_WORK_PERIOD := n
 CONFIG_MALI_MTK_PROC_FS := y
 CONFIG_MALI_MTK_SYSFS := y
 CONFIG_MALI_MTK_MEMTRACK := y
+CONFIG_MALI_MTK_GPU_BM_JM := y
 CONFIG_MALI_MTK_JIT_RECLAIM_ANTITHRASHING := n
 CONFIG_MALI_MTK_PREVENT_PRINTK_TOO_MUCH := y
 CONFIG_MALI_MTK_OOM_LOG_REDUCE := y
@@ -60,6 +61,7 @@ ccflags-y += -I$(srctree)/drivers/misc/mediatek/include
 ccflags-y += -I$(srctree)/drivers/misc/mediatek/include/mt-plat
 ccflags-y += -I$(srctree)/drivers/gpu/mediatek/ged/include
 ccflags-y += -I$(srctree)/drivers/gpu/mediatek/gpu_bm
+ccflags-y += -I$(srctree)/drivers/misc/mediatek/sspm/$(subst ",,$(CONFIG_MTK_TINYSYS_SSPM_VERSION))
 ccflags-y += -I$(srctree)/drivers/gpu/mediatek/mt-plat
 ccflags-y += -I$(srctree)/drivers/gpu/mediatek/gpufreq
 ccflags-y += -I$(KO_CODE_PATH)/backend/gpu
@@ -81,6 +83,7 @@ ifeq ($(CONFIG_PROC_FS),y)
     ccflags-$(CONFIG_MALI_MTK_PROC_FS) += -DCONFIG_MALI_MTK_PROC_FS
 endif
 ccflags-$(CONFIG_MALI_MTK_MEMTRACK) += -DCONFIG_MALI_MTK_MEMTRACK
+ccflags-$(CONFIG_MALI_MTK_GPU_BM_JM) += -DCONFIG_MALI_MTK_GPU_BM_JM
 ccflags-$(CONFIG_MALI_MTK_JIT_RECLAIM_ANTITHRASHING) += -DCONFIG_MALI_MTK_JIT_RECLAIM_ANTITHRASHING
 ccflags-$(CONFIG_MALI_MTK_PREVENT_PRINTK_TOO_MUCH) += -DCONFIG_MALI_MTK_PREVENT_PRINTK_TOO_MUCH
 ccflags-$(CONFIG_MALI_MTK_OOM_LOG_REDUCE) += -DCONFIG_MALI_MTK_OOM_LOG_REDUCE

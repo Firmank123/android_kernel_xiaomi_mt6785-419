@@ -230,24 +230,24 @@ static struct mutex kbase_probe_mutex;
 #endif
 
 #if defined(CONFIG_MALI_MTK_GPU_BM_JM) && !defined(CONFIG_MALI_MTK_BRINGUP)
+#if IS_ENABLED(CONFIG_MTK_TINYSYS_SSPM_SUPPORT)
 static void get_rec_addr(void)
 {
-	int i;
-	unsigned char *ptr;
-
 	pr_info("%s: [GPU_QOS] start to get sspm reserved memory\n", __func__);
 	/* get sspm reserved mem */
 	rec_phys_addr = sspm_reserve_mem_get_phys(GPU_MEM_ID);
 	rec_virt_addr = sspm_reserve_mem_get_virt(GPU_MEM_ID);
 	rec_size = sspm_reserve_mem_get_size(GPU_MEM_ID);
 
-	/* clear */
-	ptr = (unsigned char *)(uintptr_t)rec_virt_addr;
-	for (i = 0; i < rec_size; i++)
-		ptr[i] = 0x0;
+	if (!rec_virt_addr || !rec_phys_addr || rec_size < sizeof(struct v1_data)) {
+		gpu_info_ref = NULL;
+		return;
+	}
 
+	memset_io((void __iomem *)(uintptr_t)rec_virt_addr, 0, rec_size);
 	gpu_info_ref = (struct v1_data *)(uintptr_t)rec_virt_addr;
 }
+#endif /* CONFIG_MTK_TINYSYS_SSPM_SUPPORT */
 
 static int mtk_bandwith_resource_init(struct kbase_device *kbdev)
 {
@@ -258,15 +258,16 @@ static int mtk_bandwith_resource_init(struct kbase_device *kbdev)
 #if IS_ENABLED(CONFIG_MTK_TINYSYS_SSPM_SUPPORT)
 	get_rec_addr();
 
-	if(gpu_info_ref == NULL) {
+	if (gpu_info_ref == NULL) {
 		err = -1;
 		pr_info("%s: [GPU_QOS] get sspm reserved memory fail\n", __func__);
 		return err;
 	}
 	kbdev->v1 = gpu_info_ref;
-	kbdev->v1->version = 1;
+	writel(1, (void __iomem *)&kbdev->v1->version);
 	kbdev->job_status_addr.phyaddr = rec_phys_addr;
-	MTKGPUQoS_setup(kbdev->v1, kbdev->job_status_addr.phyaddr, rec_size);
+	kbdev->job_status_addr.size = rec_size;
+	MTKGPUQoS_setup((uint32_t *)kbdev->v1, kbdev->job_status_addr.phyaddr, rec_size);
 #endif /* CONFIG_MTK_TINYSYS_SSPM_SUPPORT */
 	return err;
 }
@@ -6847,8 +6848,10 @@ static int kbase_platform_device_probe(struct platform_device *pdev)
 
 #if defined(CONFIG_MALI_MTK_GPU_BM_JM) && !defined(CONFIG_MALI_MTK_BRINGUP)
 		err = mtk_bandwith_resource_init(kbdev);
-		if (err)
-			pr_info("@%s: GPU BM init failed (JM)\n", __func__);
+		if (err) {
+			dev_warn(kbdev->dev, "@%s: GPU BM init failed (JM)\n", __func__);
+			err = 0;
+		}
 #endif /* CONFIG_MALI_MTK_GPU_BM_JM */
 
 #if defined(CONFIG_MALI_MTK_GPU_BM_CSF)
