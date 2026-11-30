@@ -3534,7 +3534,10 @@ struct kbase_va_region *kbase_jit_allocate(struct kbase_context *kctx,
 		 * longer eligible for eviction. This must be done before
 		 * dropping the jit_evict_lock
 		 */
-		list_del_init(&reg->gpu_alloc->evict_node);
+		if (!list_empty(&reg->gpu_alloc->evict_node)) {
+			WARN_ON(atomic_sub_return(reg->gpu_alloc->nents, &kctx->evict_nents) < 0);
+			list_del_init(&reg->gpu_alloc->evict_node);
+		}
 
 #if MALI_JIT_PRESSURE_LIMIT_BASE
 		if (!ignore_pressure_limit) {
@@ -3598,6 +3601,10 @@ struct kbase_va_region *kbase_jit_allocate(struct kbase_context *kctx,
 			}
 #endif /* MALI_JIT_PRESSURE_LIMIT_BASE */
 			mutex_lock(&kctx->jit_evict_lock);
+			if (list_empty(&reg->gpu_alloc->evict_node)) {
+				list_add(&reg->gpu_alloc->evict_node, &kctx->evict_list);
+				atomic_add(reg->gpu_alloc->nents, &kctx->evict_nents);
+			}
 			list_move(&reg->jit_node, &kctx->jit_pool_head);
 			mutex_unlock(&kctx->jit_evict_lock);
 			reg = NULL;
@@ -3835,7 +3842,10 @@ bool kbase_jit_evict(struct kbase_context *kctx)
 	if (!list_empty(&kctx->jit_pool_head)) {
 		reg = list_entry(kctx->jit_pool_head.prev, struct kbase_va_region, jit_node);
 		list_del(&reg->jit_node);
-		list_del_init(&reg->gpu_alloc->evict_node);
+		if (!list_empty(&reg->gpu_alloc->evict_node)) {
+			WARN_ON(atomic_sub_return(reg->gpu_alloc->nents, &kctx->evict_nents) < 0);
+			list_del_init(&reg->gpu_alloc->evict_node);
+		}
 	}
 	mutex_unlock(&kctx->jit_evict_lock);
 
@@ -3865,7 +3875,11 @@ void kbase_jit_term(struct kbase_context *kctx)
 	while (!list_empty(&kctx->jit_pool_head)) {
 		walker = list_first_entry(&kctx->jit_pool_head, struct kbase_va_region, jit_node);
 		list_del(&walker->jit_node);
-		list_del_init(&walker->gpu_alloc->evict_node);
+		if (!list_empty(&walker->gpu_alloc->evict_node)) {
+			WARN_ON(atomic_sub_return(walker->gpu_alloc->nents, &kctx->evict_nents) <
+				0);
+			list_del_init(&walker->gpu_alloc->evict_node);
+		}
 		mutex_unlock(&kctx->jit_evict_lock);
 		/*
 		 * Incrementing the refcount is prevented on JIT regions.
@@ -3883,7 +3897,11 @@ void kbase_jit_term(struct kbase_context *kctx)
 	while (!list_empty(&kctx->jit_active_head)) {
 		walker = list_first_entry(&kctx->jit_active_head, struct kbase_va_region, jit_node);
 		list_del(&walker->jit_node);
-		list_del_init(&walker->gpu_alloc->evict_node);
+		if (!list_empty(&walker->gpu_alloc->evict_node)) {
+			WARN_ON(atomic_sub_return(walker->gpu_alloc->nents, &kctx->evict_nents) <
+				0);
+			list_del_init(&walker->gpu_alloc->evict_node);
+		}
 		mutex_unlock(&kctx->jit_evict_lock);
 		/*
 		 * Incrementing the refcount is prevented on JIT regions.

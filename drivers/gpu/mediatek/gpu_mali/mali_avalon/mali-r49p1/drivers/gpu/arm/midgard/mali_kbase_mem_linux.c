@@ -876,6 +876,7 @@ int kbase_mem_evictable_init(struct kbase_context *kctx)
 
 	INIT_LIST_HEAD(&kctx->evict_list);
 	mutex_init(&kctx->jit_evict_lock);
+	atomic_set(&kctx->evict_nents, 0);
 
 	reclaim = KBASE_INIT_RECLAIM(kctx, reclaim, "mali-mem");
 	if (!reclaim)

@@ -130,6 +130,9 @@
 #if IS_ENABLED(CONFIG_MALI_MTK_COMMON) || IS_ENABLED(CONFIG_MALI_MTK_SYSFS) || \
 	IS_ENABLED(CONFIG_MALI_MTK_DEBUG_FS) || IS_ENABLED(CONFIG_MALI_MTK_DEBUG_DUMP)
 #include <platform/mtk_platform_common.h>
+#if IS_ENABLED(CONFIG_MALI_MTK_COMMON) && !IS_ENABLED(CONFIG_MTK_GPUFREQ_V2)
+#include <mtk_gpufreq.h>
+#endif
 #endif /* CONFIG_MALI_MTK_* */
 
 #if IS_ENABLED(CONFIG_MALI_MTK_LOG_BUFFER)
@@ -6812,6 +6815,13 @@ static int kbase_platform_device_probe(struct platform_device *pdev)
 	int err = 0;
 
 	mali_kbase_print_cs_experimental();
+
+#if IS_ENABLED(CONFIG_MALI_MTK_COMMON) && !IS_ENABLED(CONFIG_MTK_GPUFREQ_V2)
+	if (!mtk_common_gpufreq_bringup() && mt_gpufreq_get_dvfs_table_num() == 0) {
+		dev_info(&pdev->dev, "gpufreq not ready, deferring Mali probe\n");
+		return -EPROBE_DEFER;
+	}
+#endif
 
 	kbdev = kbase_device_alloc();
 	if (!kbdev) {

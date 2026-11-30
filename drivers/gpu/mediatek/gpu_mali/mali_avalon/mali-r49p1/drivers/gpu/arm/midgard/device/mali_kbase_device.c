@@ -219,7 +219,9 @@ static int mali_oom_notifier_handler(struct notifier_block *nb, unsigned long ac
 {
 	struct kbase_device *kbdev;
 	struct kbase_context *kctx = NULL;
+#if !IS_ENABLED(CONFIG_MALI_MTK_OOM_LOG_REDUCE)
 	unsigned long kbdev_alloc_total;
+#endif
 #if IS_ENABLED(CONFIG_MALI_MTK_OOM_LOG_REDUCE)
 	static const int MAX_LEN_OF_OOM_LOG = 512;
 	char oom_log[512] = "";
