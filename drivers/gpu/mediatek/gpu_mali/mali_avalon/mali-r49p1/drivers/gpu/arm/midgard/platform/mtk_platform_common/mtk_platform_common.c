@@ -122,20 +122,20 @@ struct kbase_device *mtk_common_get_kbdev(void)
 
 bool mtk_common_pm_is_mfg_active(void)
 {
-	return mfg_powered;
+	return READ_ONCE(mfg_powered);
 }
 
 void mtk_common_pm_mfg_active(void)
 {
 	mutex_lock(&mfg_pm_lock);
-	mfg_powered = true;
+	WRITE_ONCE(mfg_powered, true);
 	mutex_unlock(&mfg_pm_lock);
 }
 
 void mtk_common_pm_mfg_idle(void)
 {
 	mutex_lock(&mfg_pm_lock);
-	mfg_powered = false;
+	WRITE_ONCE(mfg_powered, false);
 	mutex_unlock(&mfg_pm_lock);
 }
 

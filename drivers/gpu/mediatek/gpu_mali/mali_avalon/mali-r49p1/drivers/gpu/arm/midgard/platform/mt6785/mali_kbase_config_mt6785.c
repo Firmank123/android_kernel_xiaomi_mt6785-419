@@ -17,6 +17,9 @@
 #include <ged_dvfs.h>
 #include <mtk_gpufreq.h>
 #include <mtk_gpu_utility.h>
+#ifdef MT_GPUFREQ_SRAM_DEBUG
+#include <mt-plat/mboot_params.h>
+#endif
 
 #define MALI_TAG                "[GPU/MALI]"
 #define mali_pr_info(fmt, args...)      pr_info(MALI_TAG "[INFO]" fmt, ##args)
@@ -76,10 +79,22 @@ static void __mtk_set_MFG_HW_CG(void)
 	writel(readl(g_MFG_base + 0x24) | 1UL, g_MFG_base + 0x24);
 }
 
+static inline void gpu_dvfs_status_reset_footprint(void)
+{
+#ifdef MT_GPUFREQ_SRAM_DEBUG
+	aee_rr_rec_gpu_dvfs_status(0);
+#endif
+}
+
 static int pm_callback_power_on_nolock(struct kbase_device *kbdev)
 {
 	if (mtk_common_pm_is_mfg_active())
 		return 0;
+
+#ifdef MT_GPUFREQ_SRAM_DEBUG
+	aee_rr_rec_gpu_dvfs_status(
+		0x1 | (aee_rr_curr_gpu_dvfs_status() & 0xF0));
+#endif
 
 	if (g_is_suspend == 1) {
 		mali_pr_info("@%s: discard powering on since GPU is suspended\n", __func__);
@@ -89,8 +104,18 @@ static int pm_callback_power_on_nolock(struct kbase_device *kbdev)
 	/* Power on SWCG(BG3D) / MTCMOS / BUCK */
 	mt_gpufreq_power_control_enable(true, true, true);
 
+#ifdef MT_GPUFREQ_SRAM_DEBUG
+	aee_rr_rec_gpu_dvfs_status(
+		0x2 | (aee_rr_curr_gpu_dvfs_status() & 0xF0));
+#endif
+
 	/* Set HWCG(DCM) */
 	__mtk_set_MFG_HW_CG();
+
+#ifdef MT_GPUFREQ_SRAM_DEBUG
+	aee_rr_rec_gpu_dvfs_status(
+		0x3 | (aee_rr_curr_gpu_dvfs_status() & 0xF0));
+#endif
 
 	/* Enable timestamp register (0x13fb_f130) */
 	if (g_MFG_base)
@@ -99,38 +124,90 @@ static int pm_callback_power_on_nolock(struct kbase_device *kbdev)
 	/* Enable GPU DVFS flag */
 	mtk_common_pm_mfg_active();
 
+#ifdef MT_GPUFREQ_SRAM_DEBUG
+	aee_rr_rec_gpu_dvfs_status(
+		0x4 | (aee_rr_curr_gpu_dvfs_status() & 0xF0));
+#endif
+
 	/* Resume last frequency */
-	mtk_common_gpufreq_commit(g_curFreqID);
+	if (g_curFreqID < 0)
+		g_curFreqID = (int)mt_gpufreq_get_cur_freq_index();
+	if (g_curFreqID >= 0)
+		mtk_common_gpufreq_commit(g_curFreqID);
+
+#ifdef MT_GPUFREQ_SRAM_DEBUG
+	aee_rr_rec_gpu_dvfs_status(
+		0x5 | (aee_rr_curr_gpu_dvfs_status() & 0xF0));
+#endif
 
 #if IS_ENABLED(CONFIG_MALI_MIDGARD_DVFS) && IS_ENABLED(CONFIG_MALI_MTK_DVFS_POLICY)
 	ged_dvfs_gpu_clock_switch_notify(1);
 #endif
 	mtk_notify_gpu_power_change(1);
 
+#ifdef MT_GPUFREQ_SRAM_DEBUG
+	aee_rr_rec_gpu_dvfs_status(
+		0x6 | (aee_rr_curr_gpu_dvfs_status() & 0xF0));
+#endif
+
 	return 1;
 }
 
 static void pm_callback_power_off_nolock(struct kbase_device *kbdev)
 {
+	int last_idx;
+
 	if (!mtk_common_pm_is_mfg_active())
 		return;
+
+#ifdef MT_GPUFREQ_SRAM_DEBUG
+	aee_rr_rec_gpu_dvfs_status(
+		0x7 | (aee_rr_curr_gpu_dvfs_status() & 0xF0));
+#endif
 
 #if IS_ENABLED(CONFIG_MALI_MIDGARD_DVFS) && IS_ENABLED(CONFIG_MALI_MTK_DVFS_POLICY)
 	ged_dvfs_gpu_clock_switch_notify(0);
 #endif
 	mtk_notify_gpu_power_change(0);
 
+#ifdef MT_GPUFREQ_SRAM_DEBUG
+	aee_rr_rec_gpu_dvfs_status(
+		0x8 | (aee_rr_curr_gpu_dvfs_status() & 0xF0));
+#endif
+
 	/* Disable GPU DVFS flag */
 	mtk_common_pm_mfg_idle();
 
+#ifdef MT_GPUFREQ_SRAM_DEBUG
+	aee_rr_rec_gpu_dvfs_status(
+		0x9 | (aee_rr_curr_gpu_dvfs_status() & 0xF0));
+#endif
+
 	/* Save last frequency index */
-	g_curFreqID = mtk_common_ged_dvfs_get_last_commit_idx();
+	last_idx = mtk_common_ged_dvfs_get_last_commit_idx();
+	if (last_idx >= 0)
+		g_curFreqID = last_idx;
+
+#ifdef MT_GPUFREQ_SRAM_DEBUG
+	aee_rr_rec_gpu_dvfs_status(
+		0xA | (aee_rr_curr_gpu_dvfs_status() & 0xF0));
+#endif
 
 	/* Wait MFG bus idle before power off */
 	__mtk_check_MFG_bus_idle();
 
+#ifdef MT_GPUFREQ_SRAM_DEBUG
+	aee_rr_rec_gpu_dvfs_status(
+		0xB | (aee_rr_curr_gpu_dvfs_status() & 0xF0));
+#endif
+
 	/* Power off SWCG(BG3D) / MTCMOS / BUCK */
 	mt_gpufreq_power_control_disable(true, true, true);
+
+#ifdef MT_GPUFREQ_SRAM_DEBUG
+	aee_rr_rec_gpu_dvfs_status(
+		0xC | (aee_rr_curr_gpu_dvfs_status() & 0xF0));
+#endif
 }
 
 static int pm_callback_power_on(struct kbase_device *kbdev)
@@ -159,6 +236,9 @@ static void pm_callback_power_suspend(struct kbase_device *kbdev)
 		mali_pr_info("@%s: force powering off GPU\n", __func__);
 	}
 	g_is_suspend = 1;
+#ifdef MT_GPUFREQ_SRAM_DEBUG
+	aee_rr_rec_gpu_dvfs_vgpu(0x01);
+#endif
 	mutex_unlock(&g_mfg_lock);
 }
 
@@ -166,6 +246,9 @@ static void pm_callback_power_resume(struct kbase_device *kbdev)
 {
 	mutex_lock(&g_mfg_lock);
 	g_is_suspend = 0;
+#ifdef MT_GPUFREQ_SRAM_DEBUG
+	aee_rr_rec_gpu_dvfs_vgpu(0x02);
+#endif
 	mutex_unlock(&g_mfg_lock);
 }
 
@@ -196,6 +279,8 @@ int mtk_platform_pm_init(struct kbase_device *kbdev)
 	if (IS_ERR_OR_NULL(kbdev))
 		return -EINVAL;
 
+	gpu_dvfs_status_reset_footprint();
+
 	node = of_find_compatible_node(NULL, NULL, "mediatek,mfgcfg");
 	if (!node) {
 		dev_err(kbdev->dev, "%s: cannot find mediatek,mfgcfg node\n", __func__);
@@ -216,8 +301,12 @@ int mtk_platform_pm_init(struct kbase_device *kbdev)
 
 void mtk_platform_pm_term(struct kbase_device *kbdev)
 {
+	mutex_lock(&g_mfg_lock);
+	if (mtk_common_pm_is_mfg_active())
+		pm_callback_power_off_nolock(kbdev);
 	if (g_MFG_base) {
 		iounmap(g_MFG_base);
 		g_MFG_base = NULL;
 	}
+	mutex_unlock(&g_mfg_lock);
 }

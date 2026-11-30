@@ -66,13 +66,13 @@ void mtk_common_ged_dvfs_commit(unsigned long ui32NewFreqID,
 	struct kbase_device *kbdev = (struct kbase_device *)mtk_common_get_kbdev();
 	int ret;
 
-	if (!IS_ERR_OR_NULL(kbdev)) {
-		if (kbdev->pm.backend.gpu_ready) {
-			ret = mtk_common_gpufreq_commit(ui32NewFreqID);
-			if (pbCommited) {
-				*pbCommited = (ret == 0) ? true : false;
-			}
-		}
+	if (pbCommited)
+		*pbCommited = false;
+
+	if (!IS_ERR_OR_NULL(kbdev) && READ_ONCE(kbdev->pm.backend.gpu_ready)) {
+		ret = mtk_common_gpufreq_commit(ui32NewFreqID);
+		if (pbCommited)
+			*pbCommited = (ret == 0);
 	}
 }
 
@@ -83,13 +83,13 @@ void mtk_common_ged_dvfs_dual_commit(unsigned long gpuNewFreqID,
 	struct kbase_device *kbdev = (struct kbase_device *)mtk_common_get_kbdev();
 	int ret;
 
-	if (!IS_ERR_OR_NULL(kbdev)) {
-		if (kbdev->pm.backend.gpu_ready) {
-			ret = mtk_common_gpufreq_dual_commit(gpuNewFreqID, stackNewFreqID);
-			if (pbCommited) {
-				*pbCommited = (ret == 0) ? true : false;
-			}
-		}
+	if (pbCommited)
+		*pbCommited = false;
+
+	if (!IS_ERR_OR_NULL(kbdev) && READ_ONCE(kbdev->pm.backend.gpu_ready)) {
+		ret = mtk_common_gpufreq_dual_commit(gpuNewFreqID, stackNewFreqID);
+		if (pbCommited)
+			*pbCommited = (ret == 0);
 	}
 }
 #endif
