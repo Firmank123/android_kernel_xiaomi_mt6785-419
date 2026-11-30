@@ -32,11 +32,12 @@
 static DEFINE_STATIC_KEY_FALSE(page_migration_static_key);
 
 /* -1 as default, 0 when manually set as off and 1 when manually set as on */
-#ifdef __ANDROID_COMMON_KERNEL__
+#if defined(__ANDROID_COMMON_KERNEL__) || defined(CONFIG_ANDROID) || \
+	(KERNEL_VERSION(5, 10, 0) > LINUX_VERSION_CODE)
 static int kbase_page_migration_enabled;
 #else
 static int kbase_page_migration_enabled = -1;
-#endif /* __ANDROID_COMMON_KERNEL__ */
+#endif /* __ANDROID_COMMON_KERNEL__ || CONFIG_ANDROID || < 5.10 */
 module_param(kbase_page_migration_enabled, int, 0444);
 MODULE_PARM_DESC(kbase_page_migration_enabled,
 		 "Explicitly enable or disable page migration with 1 or 0 respectively.");
@@ -678,10 +679,11 @@ void kbase_mem_migrate_init(struct kbase_device *kbdev)
 
 	spin_lock_init(&mem_migrate->free_pages_lock);
 	INIT_LIST_HEAD(&mem_migrate->free_pages_list);
-
-	mem_migrate->free_pages_workq =
-		alloc_workqueue("free_pages_workq", WQ_UNBOUND | WQ_MEM_RECLAIM, 1);
 	INIT_WORK(&mem_migrate->free_pages_work, kbase_free_pages_worker);
+
+	if (kbase_is_page_migration_enabled())
+		mem_migrate->free_pages_workq =
+			alloc_workqueue("free_pages_workq", WQ_UNBOUND | WQ_MEM_RECLAIM, 1);
 }
 
 void kbase_mem_migrate_term(struct kbase_device *kbdev)
@@ -691,6 +693,7 @@ void kbase_mem_migrate_term(struct kbase_device *kbdev)
 	if (mem_migrate->free_pages_workq)
 		destroy_workqueue(mem_migrate->free_pages_workq);
 #if (KERNEL_VERSION(6, 0, 0) > LINUX_VERSION_CODE)
-	iput(mem_migrate->inode);
+	if (mem_migrate->inode)
+		iput(mem_migrate->inode);
 #endif
 }

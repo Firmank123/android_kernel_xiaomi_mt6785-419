@@ -223,7 +223,10 @@ void kbase_gator_hwcnt_term(struct kbase_gator_hwcnt_info *in_out_info, struct k
 
 	if (opaque_handles) {
 #if (KERNEL_VERSION(5, 0, 0) > LINUX_VERSION_CODE)
-		cancel_work_sync(&opaque_handles->dump_work);
+		if (!in_atomic() && !irqs_disabled())
+			cancel_work_sync(&opaque_handles->dump_work);
+		else if (WARN_ON_ONCE(work_busy(&opaque_handles->dump_work)))
+			return;
 #else
 		// cancel_work_sync(&opaque_handles->dump_work);
 		if(!cancel_work(&opaque_handles->dump_work)) {
