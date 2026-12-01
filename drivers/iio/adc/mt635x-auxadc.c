@@ -1113,7 +1113,9 @@ static int __maybe_unused mt635x_auxadc_suspend(struct device *dev)
 	struct mt635x_auxadc_device *adc_dev = iio_priv(indio_dev);
 
 	mutex_lock(&adc_dev->lock);
-	if (adc_dev->imix_r_initialized)
+	if (adc_dev->imix_r_initialized &&
+	    (IS_ENABLED(CONFIG_BATTERY_MT6357) ||
+	     IS_ENABLED(CONFIG_BATTERY_MT6359)))
 		auxadc_cali_imix_r(adc_dev);
 #if AUXADC_DEBUG
 	/* Restore bat_temp_prev when entering suspend */
