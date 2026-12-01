@@ -376,9 +376,15 @@ static int ln8000_set_wdt(struct ln8000_info *info, unsigned int cfg)
 /* unplug / reverse-current detection */
 static int ln8000_enable_rcp(struct ln8000_info *info, bool enable)
 {
-    return ln8000_update_reg(info, LN8000_REG_SYS_CTRL, 
-                             BIT(LN8000_BIT_REV_IIN_DET), 
-                             enable << LN8000_BIT_REV_IIN_DET);
+    int ret;
+
+    ret = ln8000_update_reg(info, LN8000_REG_SYS_CTRL,
+                            BIT(LN8000_BIT_REV_IIN_DET),
+                            enable << LN8000_BIT_REV_IIN_DET);
+    if (ret >= 0)
+        info->rcp_en = enable;
+
+    return ret;
 }
 
 /* auto-recovery */
@@ -702,6 +708,8 @@ static int ln8000_init_device(struct ln8000_info *info)
     ln8000_enable_tdie_prot(info, !info->pdata->tdie_prot_disable);
     ln8000_enable_rcp(info, !info->pdata->revcurr_prot_disable);
     ln8000_change_opmode(info, LN8000_OPMODE_STANDBY);
+    ln8000_update_opmode(info);
+    info->chg_en = 0;
 
     /* wdt : disable, adc : shutdown mode */
     ln8000_enable_wdt(info, false);
@@ -864,14 +872,12 @@ static int psy_chg_get_ti_alarm_status(struct ln8000_info *info)
         }
     }
 
-    /* If an unplug event occurs when vbus voltage lower then vin_start_up_th, switch to standby mode. */
-    if (info->chg_en && !(info->rcp_en)) {
-        if (info->iin_uA < 70000 && v_offset < 100000) {
+    /* If an unplug or reverse-current event occurs, switch to standby mode. */
+    if (info->chg_en && (info->iin_rc || (!(info->rcp_en) && info->iin_uA < 70000 && v_offset < 100000))) {
         ln8000_change_opmode(info, LN8000_OPMODE_STANDBY);
         ln_info("forced change standby_mode for prevent reverse current\n");
-            ln8000_enable_rcp(info, 1);
-            info->chg_en = 0;
-        }
+        ln8000_enable_rcp(info, 1);
+        info->chg_en = 0;
     }
 
     ln8000_bulk_read_reg(info, LN8000_REG_SYS_STS, val, 4);
@@ -1039,22 +1045,32 @@ static int psy_chg_set_charging_enable(struct ln8000_info *info, int val)
 
     if (val) {
         ln8000_check_regmap_data(info);
+        ln8000_check_status(info);
+        if (info->vac_unplug) {
+            ln_err("vac_unplug active, refuse switching mode\n");
+            ln8000_enable_rcp(info, 1);
+            ln8000_change_opmode(info, LN8000_OPMODE_STANDBY);
+            ln8000_update_opmode(info);
+            info->chg_en = 0;
+            return -EINVAL;
+        }
         ln_info("start charging\n");
         op_mode = LN8000_OPMODE_SWITCHING;
         /* when the start-up to charging, we need to disabled rcp. */
         ln8000_enable_rcp(info, 0);
+        ln8000_change_opmode(info, op_mode);
     } else {
         ln_info("stop charging\n");
         op_mode = LN8000_OPMODE_STANDBY;
         ln8000_enable_rcp(info, 1);
+        ln8000_change_opmode(info, op_mode);
     }
 
-    ln8000_change_opmode(info, op_mode);
     msleep(10);
     ln8000_update_opmode(info);
 
     ln8000_print_regmap(info);
-    info->chg_en = val;
+    info->chg_en = (info->op_mode >= LN8000_OPMODE_BYPASS) ? !!val : 0;
 
     ln_info("op_mode=%d\n", info->op_mode);
 
@@ -1069,6 +1085,11 @@ static int psy_chg_set_present(struct ln8000_info *info, int val)
         ln_info("changed usb_present [%d] -> [%d]\n", info->usb_present, usb_present);
         if (usb_present) {
             ln8000_init_device(info);
+        } else {
+            ln8000_enable_rcp(info, 1);
+            ln8000_change_opmode(info, LN8000_OPMODE_STANDBY);
+            ln8000_update_opmode(info);
+            info->chg_en = 0;
         }
         info->usb_present = usb_present;
     }
@@ -1319,6 +1340,13 @@ static irqreturn_t ln8000_interrupt_handler(int irq, void *data)
             ln_info("connected to power_supplier\n");
         } else {
             ln_info("FAULT_INT has occurred\n");
+            if (info->vac_unplug && info->chg_en) {
+                ln_info("vac_unplug fault while chg_en=1, forcing standby\n");
+                ln8000_enable_rcp(info, 1);
+                ln8000_change_opmode(info, LN8000_OPMODE_STANDBY);
+                ln8000_update_opmode(info);
+                info->chg_en = 0;
+            }
         }
     }
     if (masked_int & LN8000_MASK_NTC_PROT_INT) { /* NTC_PROT_INT */
@@ -1732,7 +1760,15 @@ static void ln8000_shutdown(struct i2c_client *client)
 {
     struct ln8000_info *info = i2c_get_clientdata(client);
 
+    if (!info)
+        return;
+
+    if (client->irq)
+        disable_irq(client->irq);
+    ln8000_enable_rcp(info, 1);
     ln8000_change_opmode(info, LN8000_OPMODE_STANDBY);
+    ln8000_update_opmode(info);
+    info->chg_en = 0;
 }
 
 #if defined(CONFIG_PM)

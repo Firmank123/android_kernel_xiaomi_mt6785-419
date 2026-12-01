@@ -2995,6 +2995,11 @@ static int mt6360_chg_init_setting(struct mt6360_pmu_chg_info *mpci)
 	/* Disable TypeC OTP for check EVB version by TS pin */
 	ret = mt6360_pmu_reg_clr_bits(mpci->mpi, MT6360_PMU_TYPEC_OTP_CTRL,
 				      MT6360_MASK_TYPEC_OTP_EN);
+	/* Ensure OTG boost and forced DPDM states do not persist across reboot */
+	mt6360_enable_otg_wdt(mpci, false);
+	mt6360_pmu_reg_clr_bits(mpci->mpi, MT6360_PMU_CHG_CTRL1,
+				MT6360_MASK_OPA_MODE);
+	mt6360_pmu_reg_write(mpci->mpi, MT6360_PMU_DPDM_CTRL, DP_DM_CTL_N);
 	return ret;
 }
 
@@ -3215,6 +3220,9 @@ static int mt6360_pmu_chg_probe(struct platform_device *pdev)
 
 	/* irq register */
 	device_init_wakeup(&pdev->dev, true);
+	ret = mt6360_get_chrdet_ext_stat(mpci, &mpci->pwr_rdy);
+	if (ret < 0)
+		mpci->pwr_rdy = false;
 	mt6360_pmu_chg_irq_register(pdev);
 
 	/* register fg bat oc notify */
@@ -3271,6 +3279,19 @@ static int mt6360_pmu_chg_remove(struct platform_device *pdev)
 	return 0;
 }
 
+static void mt6360_pmu_chg_shutdown(struct platform_device *pdev)
+{
+	struct mt6360_pmu_chg_info *mpci = platform_get_drvdata(pdev);
+
+	if (!mpci)
+		return;
+	cancel_delayed_work_sync(&mpci->get_hvdcp_work);
+	mt6360_pmu_reg_write(mpci->mpi, MT6360_PMU_DPDM_CTRL, DP_DM_CTL_N);
+	mt6360_enable_otg_wdt(mpci, false);
+	mt6360_pmu_reg_clr_bits(mpci->mpi, MT6360_PMU_CHG_CTRL1,
+				MT6360_MASK_OPA_MODE);
+}
+
 static int __maybe_unused mt6360_pmu_chg_suspend(struct device *dev)
 {
 	return 0;
@@ -3305,6 +3326,7 @@ static struct platform_driver mt6360_pmu_chg_driver = {
 	},
 	.probe = mt6360_pmu_chg_probe,
 	.remove = mt6360_pmu_chg_remove,
+	.shutdown = mt6360_pmu_chg_shutdown,
 	.id_table = mt6360_pmu_chg_id,
 };
 module_platform_driver(mt6360_pmu_chg_driver);
