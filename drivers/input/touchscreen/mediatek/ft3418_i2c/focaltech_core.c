@@ -104,14 +104,16 @@ int lct_fts_tp_gesture_callback(bool flag)
 #if LCT_TP_USB_PLUGIN
 void fts_ts_usb_event_callback(void)
 {
+	if (fts_data && fts_data->suspended)
+		return;
 	schedule_work(&fts_usb_plugin_work);
 }
 
 static void fts_ts_usb_plugin_work_func(struct work_struct *work)
 {
 	struct fts_ts_data *ts_data = fts_data;
-	if (ts_data->suspended) {
-		FTS_ERROR("tp is suspend,can not be set\n");
+	if (!ts_data || ts_data->suspended) {
+		FTS_DEBUG("tp is suspend,can not be set\n");
 		return;
 	}
 	lct_fts_set_charger_mode(g_touchscreen_usb_pulgin.usb_plugged_in);

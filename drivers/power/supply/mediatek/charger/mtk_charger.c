@@ -3186,13 +3186,13 @@ static int charger_routine_thread(void *arg)
 		is_charger_on = mtk_is_charger_on(info);
 
 #if CONFIG_TOUCHSCREEN_COMMON
-		g_touchscreen_usb_pulgin.usb_plugged_in = is_charger_on;
-		if (g_touchscreen_usb_pulgin.valid) {
+		if (g_touchscreen_usb_pulgin.usb_plugged_in != is_charger_on) {
+			g_touchscreen_usb_pulgin.usb_plugged_in = is_charger_on;
+			if (g_touchscreen_usb_pulgin.valid &&
+			    g_touchscreen_usb_pulgin.event_callback)
 				g_touchscreen_usb_pulgin.event_callback();
 		}
 #endif
-		if (is_charger_on == true)
-		pr_err("Ylt_1111 xx=%s,yy=%d",is_charger_on,sizeof(is_charger_on));
 
 		if (info->charger_thread_polling == true)
 			mtk_charger_start_timer(info);
