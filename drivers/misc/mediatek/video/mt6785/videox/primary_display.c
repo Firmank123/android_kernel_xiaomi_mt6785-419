@@ -7917,7 +7917,7 @@ done:
 			 MMPROFILE_FLAG_START, pgc->session_mode, sess_mode);
 
 	pgc->session_mode = sess_mode;
-	DISPMSG("primary display is %s mode now\n",
+	DISPDBG("primary display is %s mode now\n",
 		session_mode_str(pgc->session_mode));
 	mmprofile_log_ex(ddp_mmp_get_events()->primary_switch_mode,
 			 MMPROFILE_FLAG_PULSE, pgc->session_mode, sess_mode);
