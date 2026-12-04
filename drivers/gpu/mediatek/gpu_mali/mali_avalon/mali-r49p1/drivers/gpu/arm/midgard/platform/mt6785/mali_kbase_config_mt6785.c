@@ -29,7 +29,7 @@
 DEFINE_MUTEX(g_mfg_lock);
 
 static void __iomem *g_MFG_base;
-static int g_curFreqID;
+static int g_curFreqID = -1;
 static int g_is_suspend;
 
 static void __mtk_check_MFG_bus_idle(void)
@@ -294,6 +294,7 @@ int mtk_platform_pm_init(struct kbase_device *kbdev)
 		return -ENOMEM;
 	}
 
+	g_curFreqID = -1;
 	g_is_suspend = 0;
 	dev_info(kbdev->dev, "MT6785 GPU PM Callback initialized\n");
 	return 0;
