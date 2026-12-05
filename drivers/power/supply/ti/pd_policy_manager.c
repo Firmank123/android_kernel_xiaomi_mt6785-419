@@ -1524,6 +1524,8 @@ static void usbpd_pm_workfunc(struct work_struct *work)
 	int internal = PM_WORK_RUN_NORMAL_INTERVAL;
 
 	pr_debug("%s enter.\n", __func__);
+	if (pdpm->shutdown)
+		return;
 
 	usbpd_pm_update_sw_status(pdpm);
 	usbpd_pm_update_cp_status(pdpm);
@@ -1538,7 +1540,7 @@ static void usbpd_pm_workfunc(struct work_struct *work)
 		}
 		pdpm->pd_verified_checked = true;
 	}
-	if (!usbpd_pm_sm(pdpm) && pdpm->pd_active) {
+	if (!usbpd_pm_sm(pdpm) && pdpm->pd_active && !pdpm->shutdown) {
 		if (pdpm->cp.vbat_volt >= HIGH_VOL_THR_MV)
 			internal = PM_WORK_RUN_QUICK_INTERVAL;
 		else
@@ -1556,15 +1558,28 @@ static void usbpd_pm_disconnect(struct usbpd_pm *pdpm)
 
 	cancel_delayed_work_sync(&pdpm->pm_work);
 	usbpd_check_usb_psy(pdpm);
+	usbpd_check_cp_psy(pdpm);
 
 	if (!chg_consumer)
 		chg_consumer = charger_manager_get_by_name(pdpm->dev, "charger_port1");
 
-	if (chg_consumer) {
+	if (!ch1_dev)
+		ch1_dev = get_charger_by_name("primary_chg");
+
+	if (pdpm->cp_psy) {
 		val.intval = 0;
 		power_supply_set_property(pdpm->cp_psy, POWER_SUPPLY_PROP_CHARGING_ENABLED, &val);
-		charger_manager_enable_power_path(chg_consumer, MAIN_CHARGER, true);
 	}
+	if (pm_config.cp_sec_enable) {
+		usbpd_check_cp_sec_psy(pdpm);
+		if (pdpm->cp_sec_psy) {
+			val.intval = 0;
+			power_supply_set_property(pdpm->cp_sec_psy,
+						POWER_SUPPLY_PROP_CHARGING_ENABLED, &val);
+		}
+	}
+	if (chg_consumer)
+		charger_manager_enable_power_path(chg_consumer, MAIN_CHARGER, true);
 
 	ret = charger_manager_set_current_limit((pdpm->bat_curr_max * 1000), BQ_FCC);
 	if (ret > 0)
@@ -1668,6 +1683,8 @@ static void usb_psy_change_work(struct work_struct *work)
 	bool pps_support = false;
 
 	pr_debug("%s enter.\n", __func__);
+	if (pdpm->shutdown)
+		return;
 
 	ch1_dev = get_charger_by_name("primary_chg");
 	if (ch1_dev)
@@ -1686,8 +1703,11 @@ static void usb_psy_change_work(struct work_struct *work)
 	pr_debug("%s power role is %d.\n", __func__, val.intval);
 	if (val.intval != 1 &&
 			val.intval != 3 &&
-			val.intval != 5)
+			val.intval != 5) {
+		if (pdpm->pd_active)
+			usbpd_pd_contact(pdpm, false);
 		return;
+	}
 
 	ret = power_supply_get_property(pdpm->usb_psy,
 					POWER_SUPPLY_PROP_PD_TYPE, &val);
@@ -1701,6 +1721,13 @@ static void usb_psy_change_work(struct work_struct *work)
 	} else {
 		pps_support = false;
 		pr_debug("pps unsupport.\n");
+	}
+
+	ret = power_supply_get_property(pdpm->usb_psy,
+					POWER_SUPPLY_PROP_PD_ACTIVE, &val);
+	if (!ret && val.intval == POWER_SUPPLY_PD_INACTIVE) {
+		pps_support = false;
+		pr_debug("pd inactive, disable pps.\n");
 	}
 
 	ret = power_supply_get_property(pdpm->usb_psy,
@@ -1734,7 +1761,7 @@ static int usbpd_psy_notifier_cb(struct notifier_block *nb,
 	struct usbpd_pm *pdpm = container_of(nb, struct usbpd_pm, nb);
 	struct power_supply *psy = data;
 
-	if (event != PSY_EVENT_PROP_CHANGED)
+	if (event != PSY_EVENT_PROP_CHANGED || pdpm->shutdown)
 		return NOTIFY_OK;
 
 	pr_debug("%s enter\n", __func__);
@@ -1855,12 +1882,36 @@ static int usbpd_pm_probe(struct platform_device *pdev)
 
 static int usbpd_pm_remove(struct platform_device *pdev)
 {
-	power_supply_unreg_notifier(&__pdpm->nb);
-	cancel_delayed_work(&__pdpm->pm_work);
-	cancel_work_sync(&__pdpm->cp_psy_change_work);
-	cancel_work_sync(&__pdpm->usb_psy_change_work);
+	struct usbpd_pm *pdpm = platform_get_drvdata(pdev);
+
+	if (!pdpm)
+		return 0;
+
+	pdpm->shutdown = true;
+	power_supply_unreg_notifier(&pdpm->nb);
+	cancel_delayed_work_sync(&pdpm->pm_work);
+	cancel_work_sync(&pdpm->cp_psy_change_work);
+	cancel_work_sync(&pdpm->usb_psy_change_work);
+	if (pdpm->pd_active)
+		usbpd_pd_contact(pdpm, false);
 
 	return 0;
+}
+
+static void usbpd_pm_shutdown(struct platform_device *pdev)
+{
+	struct usbpd_pm *pdpm = platform_get_drvdata(pdev);
+
+	if (!pdpm)
+		return;
+
+	pdpm->shutdown = true;
+	power_supply_unreg_notifier(&pdpm->nb);
+	cancel_delayed_work_sync(&pdpm->pm_work);
+	cancel_work_sync(&pdpm->cp_psy_change_work);
+	cancel_work_sync(&pdpm->usb_psy_change_work);
+	if (pdpm->pd_active || pdpm->cp.charge_enabled)
+		usbpd_pd_contact(pdpm, false);
 }
 
 static const struct of_device_id usbpd_pm_of_match[] = {
@@ -1876,6 +1927,7 @@ static struct platform_driver usbpd_pm_driver = {
 	},
 	.probe = usbpd_pm_probe,
 	.remove = usbpd_pm_remove,
+	.shutdown = usbpd_pm_shutdown,
 };
 
 module_platform_driver(usbpd_pm_driver);

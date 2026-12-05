@@ -542,15 +542,28 @@ static void swchg_select_cv(struct charger_manager *info)
 	charger_dev_set_constant_voltage(info->chg1_dev, constant_voltage);
 }
 
+static struct power_supply *get_cp_psy(struct charger_manager *info)
+{
+	if (!info)
+		return NULL;
+
+	if (!info->bq_psy) {
+		if (get_bq2597x_load_flag())
+			info->bq_psy = power_supply_get_by_name("bq2597x-standalone");
+		else if (get_ln8000_load_flag())
+			info->bq_psy = power_supply_get_by_name("ln8000");
+	}
+
+	return info->bq_psy;
+}
+
 int get_bq_charge_done(struct charger_manager *info)
 {
 	union power_supply_propval val = {0,};
+	struct power_supply *bq_psy = get_cp_psy(info);
 
-	if (!info->bq_psy)
-		info->bq_psy = power_supply_get_by_name("bq2597x-standalone");
-
-	if ((info) && (info->bq_psy)) {
-		power_supply_get_property(info->bq_psy,
+	if (bq_psy) {
+		power_supply_get_property(bq_psy,
 				POWER_SUPPLY_PROP_BQ_CHARGE_DONE, &val);
 		pr_err("get bq charge done enable=%d\n", val.intval);
 	}
@@ -561,14 +574,12 @@ static int set_bq_charge_done(struct charger_manager *info, bool enable)
 {
 	int ret = 0;
 	union power_supply_propval val = {0,};
-
-	if (!info->bq_psy)
-		info->bq_psy = power_supply_get_by_name("bq2597x-standalone");
+	struct power_supply *bq_psy = get_cp_psy(info);
 
 	pr_info("set bq charge done enable=%d\n", enable);
 	val.intval = enable;
-	if ((info) && (info->bq_psy)) {
-		ret = power_supply_set_property(info->bq_psy,
+	if (bq_psy) {
+		ret = power_supply_set_property(bq_psy,
 				POWER_SUPPLY_PROP_BQ_CHARGE_DONE, &val);
 		if (ret < 0)
 			pr_err("set bq charge done failed, ret=%d\n", ret);
@@ -581,14 +592,12 @@ static int set_hv_charge_enable(struct charger_manager *info, bool enable)
 {
 	int ret = 0;
 	union power_supply_propval val = {0,};
-
-	if (!info->bq_psy)
-		info->bq_psy = power_supply_get_by_name("bq2597x-standalone");
+	struct power_supply *bq_psy = get_cp_psy(info);
 
 	pr_info("set hv charge enable=%d\n", enable);
 	val.intval = enable;
-	if ((info) && (info->bq_psy)) {
-		ret = power_supply_set_property(info->bq_psy,
+	if (bq_psy) {
+		ret = power_supply_set_property(bq_psy,
 				POWER_SUPPLY_PROP_HV_CHARGE_ENABLED, &val);
 		if (ret < 0)
 			pr_err("set hv charge enable failed, ret=%d\n", ret);

@@ -555,6 +555,7 @@ static int mtk6765_probe(struct spi_device *spidev)
 		rc = -ENOMEM;
 		goto exit;
 	}
+	mutex_init(&fpc->lock);
 
 	cluster_num = 4;
 	dev_err(dev, "cluster_num = %d \n", cluster_num);
@@ -646,10 +647,8 @@ static int mtk6765_probe(struct spi_device *spidev)
 	fpc->wakeup_enabled = false;
 
 	irqf = IRQF_TRIGGER_HIGH | IRQF_ONESHOT;
-	if (of_property_read_bool(dev->of_node, "fpc,enable-wakeup")) {
-		irqf |= IRQF_NO_SUSPEND;
+	if (of_property_read_bool(dev->of_node, "fpc,enable-wakeup"))
 		device_init_wakeup(dev, 1);
-	}
 	rc = devm_request_threaded_irq(dev, irq_num,
 		NULL, fpc_irq_handler, irqf,
 		dev_name(dev), fpc);

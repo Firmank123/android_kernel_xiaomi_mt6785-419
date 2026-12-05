@@ -39,7 +39,8 @@
 #include <linux/compaction.h>
 #include <linux/notifier.h>
 #include <linux/rwsem.h>
-#include <linux/delay.h>
+#include <linux/jiffies.h>
+#include <linux/timekeeping.h>
 #include <linux/kthread.h>
 #include <linux/freezer.h>
 #include <linux/memcontrol.h>
@@ -121,6 +122,8 @@ struct scan_control {
 
 	/* Reclaim decisions for the current node and reclaim root */
 	unsigned int cache_trim_mode:1;
+	unsigned int no_cache_trim:1;
+	unsigned int cache_trim_skipped_anon:1;
 	unsigned int file_is_tiny:1;
 
 	/* This context's GFP mask */
@@ -1937,11 +1940,24 @@ shrink_inactive_list(unsigned long nr_to_scan, struct lruvec *lruvec,
 	bool stalled = false;
 
 	while (unlikely(too_many_isolated(pgdat, file, sc))) {
+		u64 wait_start;
+		bool trace_wait;
+
 		if (stalled)
 			return 0;
 
-		/* wait a bit for the reclaimer. */
-		msleep(100);
+		trace_wait = trace_mm_vmscan_isolation_wait_enabled();
+		if (trace_wait)
+			wait_start = ktime_get_ns();
+
+		/* Wait for an isolator to return its pages. */
+		wait_event_timeout(pgdat->reclaim_isolated_wait,
+				   !too_many_isolated(pgdat, file, sc),
+				   msecs_to_jiffies(100) + 1);
+		if (trace_wait)
+			trace_mm_vmscan_isolation_wait(pgdat->node_id, file,
+						       sc->gfp_mask,
+						       ktime_get_ns() - wait_start);
 		stalled = true;
 
 		/* We are about to die and free our memory. Return now. */
@@ -2004,6 +2020,9 @@ shrink_inactive_list(unsigned long nr_to_scan, struct lruvec *lruvec,
 	__mod_node_page_state(pgdat, NR_ISOLATED_ANON + file, -nr_taken);
 
 	spin_unlock_irq(&pgdat->lru_lock);
+
+	if (nr_taken && wq_has_sleeper(&pgdat->reclaim_isolated_wait))
+		wake_up_all(&pgdat->reclaim_isolated_wait);
 
 	mem_cgroup_uncharge_list(&page_list);
 	free_unref_page_list(&page_list);
@@ -2196,6 +2215,9 @@ static void shrink_active_list(unsigned long nr_to_scan,
 	nr_deactivate = move_active_pages_to_lru(lruvec, &l_inactive, &l_hold, lru - LRU_ACTIVE);
 	__mod_node_page_state(pgdat, NR_ISOLATED_ANON + file, -nr_taken);
 	spin_unlock_irq(&pgdat->lru_lock);
+
+	if (nr_taken && wq_has_sleeper(&pgdat->reclaim_isolated_wait))
+		wake_up_all(&pgdat->reclaim_isolated_wait);
 
 	mem_cgroup_uncharge_list(&l_hold);
 	free_unref_page_list(&l_hold);
@@ -2417,7 +2439,7 @@ static void prepare_reclaim_root(struct pglist_data *pgdat,
 
 	file = reclaim_root_lru_size(pgdat, root, LRU_INACTIVE_FILE,
 				     MAX_NR_ZONES);
-	sc->cache_trim_mode = (file >> sc->priority) &&
+	sc->cache_trim_mode = !sc->no_cache_trim && (file >> sc->priority) &&
 			      !(sc->may_deactivate & DEACTIVATE_FILE);
 
 	/* File exhaustion is a node property, including in global reclaim. */
@@ -2546,6 +2568,22 @@ static void get_scan_count(struct lruvec *lruvec, struct mem_cgroup *memcg,
 	}
 
 	/*
+	 * Bound reclaim feedback before applying swappiness. At the supported
+	 * extremes swappiness can still reduce either final priority to zero.
+	 */
+	total_cost = sc->anon_cost + sc->file_cost;
+	anon_cost = total_cost + sc->anon_cost;
+	file_cost = total_cost + sc->file_cost;
+	total_cost = anon_cost + file_cost;
+	ap = weighted_cost_ratio(total_cost + 1, anon_cost + 1, swappiness);
+	fp = weighted_cost_ratio(total_cost + 1, file_cost + 1,
+				 200 - swappiness);
+
+	fraction[0] = ap;
+	fraction[1] = fp;
+	denominator = ap + fp + 1;
+
+	/*
 	 * If there is enough inactive page cache, i.e. if the size of the
 	 * inactive list is greater than that of the active list *and* the
 	 * inactive list actually has some pages to scan on this priority, we
@@ -2567,27 +2605,37 @@ static void get_scan_count(struct lruvec *lruvec, struct mem_cgroup *memcg,
 				       sc->reclaim_idx);
 		if (anon && !file)
 			sc->skipped_deactivate = 1;
+		if (anon && swappiness && current_is_kswapd() &&
+		    !sc->cache_trim_skipped_anon) {
+			enum lru_list anon_lru;
+			bool online = mem_cgroup_online(memcg);
+
+			for (anon_lru = LRU_INACTIVE_ANON;
+			     anon_lru <= LRU_ACTIVE_ANON; anon_lru++) {
+				unsigned long size;
+				unsigned long scan;
+
+				size = lruvec_lru_size(lruvec, anon_lru,
+						       sc->reclaim_idx);
+				scan = size >> sc->priority;
+				if (!scan && !online)
+					scan = min(size,
+						   (unsigned long)SWAP_CLUSTER_MAX);
+				scan = online ?
+				       div64_u64(scan * ap, denominator) :
+				       DIV64_U64_ROUND_UP(scan * ap,
+							  denominator);
+				if (scan > 0) {
+					sc->cache_trim_skipped_anon = 1;
+					break;
+				}
+			}
+		}
 		scan_balance = SCAN_FILE;
 		goto out;
 	}
 
 	scan_balance = SCAN_FRACT;
-
-	/*
-	 * Bound reclaim feedback before applying swappiness. At the supported
-	 * extremes swappiness can still reduce either final priority to zero.
-	 */
-	total_cost = sc->anon_cost + sc->file_cost;
-	anon_cost = total_cost + sc->anon_cost;
-	file_cost = total_cost + sc->file_cost;
-	total_cost = anon_cost + file_cost;
-	ap = weighted_cost_ratio(total_cost + 1, anon_cost + 1, swappiness);
-	fp = weighted_cost_ratio(total_cost + 1, file_cost + 1,
-				 200 - swappiness);
-
-	fraction[0] = ap;
-	fraction[1] = fp;
-	denominator = ap + fp + 1;
 out:
 	*lru_pages = 0;
 	for_each_evictable_lru(lru) {
@@ -3768,6 +3816,7 @@ static int balance_pgdat(pg_data_t *pgdat, int order, int classzone_idx)
 
 restart:
 	sc.priority = DEF_PRIORITY;
+	sc.cache_trim_skipped_anon = 0;
 	do {
 		unsigned long nr_reclaimed = sc.nr_reclaimed;
 		bool raise_priority = true;
@@ -3895,6 +3944,13 @@ restart:
 		if (raise_priority || !nr_reclaimed)
 			sc.priority--;
 	} while (sc.priority >= 1);
+
+	/* Retry once if cache trimming kept reclaim from scanning anon. */
+	if (!sc.nr_reclaimed && sc.priority < 1 && !sc.no_cache_trim &&
+	    sc.cache_trim_skipped_anon && get_nr_swap_pages() > 0) {
+		sc.no_cache_trim = 1;
+		goto restart;
+	}
 
 	if (!sc.nr_reclaimed)
 		pgdat->kswapd_failures++;

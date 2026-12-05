@@ -11,8 +11,6 @@
 #include <linux/hrtimer.h>
 #include <linux/tick.h>
 #include <linux/sched.h>
-#include <linux/sched/loadavg.h>
-#include <linux/sched/stat.h>
 #include <linux/math64.h>
 #include <linux/cpu.h>
 
@@ -21,7 +19,6 @@
 #include "mtk_menu.h"
 
 static bool screen_on;
-static DEFINE_SPINLOCK(mtk_menu_spin_lock);
 
 bool __attribute__((weak)) system_idle_hint_result(void)
 {
@@ -50,7 +47,6 @@ static int mtk_menu_fb_notifier_callback(struct notifier_block *self,
 {
 	struct fb_event *evdata = data;
 	int blank;
-	unsigned long flags = 0;
 
 	if (event != FB_EVENT_BLANK)
 		return 0;
@@ -59,22 +55,10 @@ static int mtk_menu_fb_notifier_callback(struct notifier_block *self,
 
 	switch (blank) {
 	case FB_BLANK_UNBLANK:
-
-		spin_lock_irqsave(&mtk_menu_spin_lock, flags);
-
-		screen_on = true;
-
-		spin_unlock_irqrestore(&mtk_menu_spin_lock, flags);
-
+		WRITE_ONCE(screen_on, true);
 		break;
 	case FB_BLANK_POWERDOWN:
-
-		spin_lock_irqsave(&mtk_menu_spin_lock, flags);
-
-		screen_on = false;
-
-		spin_unlock_irqrestore(&mtk_menu_spin_lock, flags);
-
+		WRITE_ONCE(screen_on, false);
 		break;
 	default:
 		break;
@@ -89,16 +73,7 @@ static struct notifier_block mtk_menu_fb_notifier = {
 
 static bool is_screen_on(void)
 {
-	bool result = false;
-	unsigned long flags = 0;
-
-	spin_lock_irqsave(&mtk_menu_spin_lock, flags);
-
-	result = screen_on;
-
-	spin_unlock_irqrestore(&mtk_menu_spin_lock, flags);
-
-	return result;
+	return READ_ONCE(screen_on);
 }
 
 /*
@@ -110,7 +85,7 @@ static bool is_screen_on(void)
  *
  * The default values do not overflow.
  */
-#define BUCKETS 12
+#define BUCKETS 6
 #define INTERVAL_SHIFT 3
 #define INTERVALS (1UL << INTERVAL_SHIFT)
 #define RESOLUTION 1024
@@ -119,7 +94,6 @@ static bool is_screen_on(void)
 
 #define USE_CORRELATION_FACTOR
 #define USE_TYPICAL_INTERVAL
-#define USE_INTERACTIVITY_REQ
 
 /*
  * Concepts and ideas behind the menu governor
@@ -214,67 +188,19 @@ struct menu_device {
 	int		interval_ptr;
 };
 
-
-#define LOAD_INT(x) ((x) >> FSHIFT)
-#define LOAD_FRAC(x) LOAD_INT(((x) & (FIXED_1-1)) * 100)
-
-static inline int get_loadavg(unsigned long load)
+static inline int which_bucket(unsigned int duration)
 {
-	return LOAD_INT(load) * 10 + LOAD_FRAC(load) / 10;
-}
-
-static inline int which_bucket(unsigned int duration,
-			unsigned long nr_iowaiters)
-{
-	int bucket = 0;
-
-	/*
-	 * We keep two groups of stats; one with no
-	 * IO pending, one without.
-	 * This allows us to calculate
-	 * E(duration)|iowait
-	 */
-	if (nr_iowaiters)
-		bucket = BUCKETS / 2;
-
 	if (duration < 10)
-		return bucket;
+		return 0;
 	if (duration < 100)
-		return bucket + 1;
+		return 1;
 	if (duration < 1000)
-		return bucket + 2;
+		return 2;
 	if (duration < 10000)
-		return bucket + 3;
+		return 3;
 	if (duration < 100000)
-		return bucket + 4;
-	return bucket + 5;
-}
-
-/*
- * Return a multiplier for the exit latency that is intended
- * to take performance requirements into account.
- * The more performance critical we estimate the system
- * to be, the higher this multiplier, and thus the higher
- * the barrier to go to an expensive C state.
- */
-static inline int performance_multiplier(unsigned long nr_iowaiters,
-				unsigned long load)
-{
-	int mult = 1;
-
-	/* for higher loadavg, we are more reluctant */
-
-	/*
-	 * this doesn't work as intended - it is almost always 0, but can
-	 * sometimes, depending on workload, spike very high into the hundreds
-	 * even when the average cpu load is under 10%.
-	 */
-	/* mult += 2 * get_loadavg(); */
-
-	/* for IO wait tasks (per cpu!) we add 5x each */
-	mult += 10 * nr_iowaiters;
-
-	return mult;
+		return 4;
+	return 5;
 }
 
 static DEFINE_PER_CPU(struct menu_device, menu_devices);
@@ -381,16 +307,11 @@ static int menu_select(struct cpuidle_driver *drv, struct cpuidle_device *dev,
 {
 	struct menu_device *data = this_cpu_ptr(&menu_devices);
 	int latency_req = pm_qos_request(PM_QOS_CPU_DMA_LATENCY);
+	int user_latency_req = latency_req;
 	int i;
 	int first_idx;
 	int idx;
-#ifdef USE_INTERACTIVITY_REQ
-	unsigned int interactivity_req;
-#endif
-#ifdef USE_TYPICAL_INTERVAL
 	unsigned int expected_interval;
-#endif
-	unsigned long nr_iowaiters, cpu_load;
 	ktime_t delta_next;
 
 	if (data->needs_update) {
@@ -398,17 +319,10 @@ static int menu_select(struct cpuidle_driver *drv, struct cpuidle_device *dev,
 		data->needs_update = 0;
 	}
 
-	/* Special case when user has set very strict latency requirement */
-	if (unlikely(latency_req == 0)) {
-		*stop_tick = false;
-		return 0;
-	}
-
 	/* determine the expected residency time, round up */
 	data->next_timer_us =
 		ktime_to_us(tick_nohz_get_sleep_length(&delta_next));
-	get_iowait_load(&nr_iowaiters, &cpu_load);
-	data->bucket = which_bucket(data->next_timer_us, nr_iowaiters);
+	data->bucket = which_bucket(data->next_timer_us);
 
 #ifdef USE_CORRELATION_FACTOR
 	/*
@@ -428,6 +342,43 @@ static int menu_select(struct cpuidle_driver *drv, struct cpuidle_device *dev,
 	data->predicted_us = data->next_timer_us;
 #endif
 
+	/* Find the shortest idle state that is not disabled */
+	idx = -1;
+	for (i = 0; i < drv->state_count; i++) {
+		if (!drv->states[i].disabled && !dev->states_usage[i].disable) {
+			idx = i;
+			break;
+		}
+	}
+	if (idx == -1) {
+		*stop_tick = false;
+		data->last_state_idx = 0;
+		return 0;
+	}
+
+	/* Find the first deeper enabled state, if any */
+	for (i = idx + 1; i < drv->state_count; i++) {
+		if (!drv->states[i].disabled && !dev->states_usage[i].disable)
+			break;
+	}
+
+	/*
+	 * Return the shallowest enabled state early if there is only one
+	 * usable state, latency is strictly constrained to 0, or the next
+	 * timer expires before any deeper enabled state breaks even.
+	 */
+	if (drv->state_count <= 1 || i >= drv->state_count ||
+	    unlikely(latency_req == 0) ||
+	    data->next_timer_us < drv->states[i].target_residency) {
+		if ((drv->states[idx].flags & CPUIDLE_FLAG_POLLING) ||
+		    (data->next_timer_us < TICK_USEC &&
+		     !tick_nohz_tick_stopped()))
+			*stop_tick = false;
+
+		data->last_state_idx = idx;
+		return idx;
+	}
+
 #ifdef USE_TYPICAL_INTERVAL
 	if (!is_all_cpu_idle_criteria()) {
 		expected_interval = get_typical_interval(data);
@@ -439,12 +390,12 @@ static int menu_select(struct cpuidle_driver *drv, struct cpuidle_device *dev,
 	}
 #endif
 
-	first_idx = 0;
-	if (drv->states[0].flags & CPUIDLE_FLAG_POLLING) {
+	first_idx = idx;
+	if (drv->states[idx].flags & CPUIDLE_FLAG_POLLING) {
 		struct cpuidle_state *s;
 		unsigned int polling_threshold;
 
-		s = &drv->states[1];
+		s = &drv->states[i];
 		/*
 		 * We want to default to C1 (hlt), not to busy polling
 		 * unless the timer is happening really really soon, or
@@ -453,9 +404,8 @@ static int menu_select(struct cpuidle_driver *drv, struct cpuidle_device *dev,
 		polling_threshold =
 			max_t(unsigned int, 20, s->target_residency);
 		if (data->next_timer_us > polling_threshold &&
-		    latency_req > s->exit_latency && !s->disabled &&
-		    !dev->states_usage[1].disable)
-			first_idx = 1;
+		    latency_req > s->exit_latency)
+			first_idx = i;
 	}
 
 	if (tick_nohz_tick_stopped()) {
@@ -469,20 +419,9 @@ static int menu_select(struct cpuidle_driver *drv, struct cpuidle_device *dev,
 		 * anyway.
 		 */
 		if (data->predicted_us < TICK_USEC)
-			data->predicted_us = min_t(unsigned int, TICK_USEC,
-						   ktime_to_us(delta_next));
-	} else {
-		/*
-		 * Use the performance multiplier and the user-configurable
-		 * latency_req to determine the maximum exit latency.
-		 */
-		interactivity_req = data->predicted_us /
-				performance_multiplier(nr_iowaiters, cpu_load);
-
-#ifdef USE_INTERACTIVITY_REQ
-		if (latency_req > interactivity_req)
-			latency_req = interactivity_req;
-#endif
+			data->predicted_us = ktime_to_us(delta_next);
+	} else if (latency_req > data->predicted_us) {
+		latency_req = data->predicted_us;
 	}
 
 	expected_interval = data->predicted_us;
@@ -506,9 +445,12 @@ static int menu_select(struct cpuidle_driver *drv, struct cpuidle_device *dev,
 			 * If we break out of the loop for latency reasons, use
 			 * the target residency of the selected state as the
 			 * expected idle duration so that the tick is retained
-			 * as long as that target residency is low enough.
+			 * as long as that target residency is low enough, unless
+			 * the static PM QoS limit already forbids this state.
 			 */
-			expected_interval = drv->states[idx].target_residency;
+			if (s->exit_latency <= user_latency_req)
+				expected_interval =
+					drv->states[idx].target_residency;
 			break;
 		}
 		idx = i;
@@ -522,7 +464,7 @@ static int menu_select(struct cpuidle_driver *drv, struct cpuidle_device *dev,
 	 * expected idle duration is shorter than the tick period length.
 	 */
 	if ((drv->states[idx].flags & CPUIDLE_FLAG_POLLING) ||
-	    expected_interval < TICK_USEC) {
+	    (expected_interval < TICK_USEC && !tick_nohz_tick_stopped())) {
 		unsigned int delta_next_us = ktime_to_us(delta_next);
 
 		*stop_tick = false;
@@ -707,7 +649,6 @@ static struct cpuidle_governor menu_governor = {
  */
 static int __init init_menu(void)
 {
-	unsigned long flags = 0;
 	int r;
 
 	/* Register FB notifier */
@@ -717,11 +658,7 @@ static int __init init_menu(void)
 		return r;
 	}
 
-	spin_lock_irqsave(&mtk_menu_spin_lock, flags);
-
-	screen_on = true;
-
-	spin_unlock_irqrestore(&mtk_menu_spin_lock, flags);
+	WRITE_ONCE(screen_on, true);
 
 	mtk_cpuidle_framework_init();
 

@@ -15,6 +15,7 @@
 #include <linux/fs.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/uaccess.h>
 #ifdef CONFIG_COMPAT
@@ -669,6 +670,8 @@ static const struct file_operations g_stAF_fops = {
 
 static inline int Register_AF_CharDrv(void)
 {
+	int ret;
+
 	LOG_INF("Start\n");
 
 	/* Allocate char driver no. */
@@ -695,28 +698,44 @@ static inline int Register_AF_CharDrv(void)
 	/* Add to system */
 	if (cdev_add(g_pAF_CharDrv, g_AF_devno, 1)) {
 		LOG_INF("Attatch file operation failed\n");
-
-		unregister_chrdev_region(g_AF_devno, 1);
-
-		return -EAGAIN;
+		ret = -EAGAIN;
+		goto err_cdev_add;
 	}
 
 	actuator_class = class_create(THIS_MODULE, AF_DRIVER_CLASS_NAME);
 	if (IS_ERR(actuator_class)) {
-		int ret = PTR_ERR(actuator_class);
-
+		ret = PTR_ERR(actuator_class);
+		actuator_class = NULL;
 		LOG_INF("Unable to create class, err = %d\n", ret);
-		return ret;
+		goto err_class_create;
 	}
 
 	lens_device = device_create(actuator_class, NULL, g_AF_devno, NULL,
 				    AF_DRVNAME);
 
-	if (lens_device == NULL)
-		return -EIO;
+	if (IS_ERR(lens_device)) {
+		ret = PTR_ERR(lens_device);
+		lens_device = NULL;
+		LOG_INF("Unable to create device, err = %d\n", ret);
+		goto err_device_create;
+	}
 
 	LOG_INF("End\n");
 	return 0;
+
+err_device_create:
+	class_destroy(actuator_class);
+	actuator_class = NULL;
+err_class_create:
+	cdev_del(g_pAF_CharDrv);
+	g_pAF_CharDrv = NULL;
+	unregister_chrdev_region(g_AF_devno, 1);
+	return ret;
+err_cdev_add:
+	kobject_put(&g_pAF_CharDrv->kobj);
+	g_pAF_CharDrv = NULL;
+	unregister_chrdev_region(g_AF_devno, 1);
+	return ret;
 }
 
 static inline void Unregister_AF_CharDrv(void)
@@ -838,6 +857,24 @@ static struct platform_driver g_stAF_Driver = {
 
 static struct platform_device g_stAF_device = {
 	.name = PLATFORM_DRIVER_NAME, .id = 0, .dev = {} };
+static bool g_af_pdev_registered;
+
+static bool mainaf_has_dt_device(void)
+{
+#ifdef CONFIG_OF
+	struct device_node *np;
+	bool avail;
+
+	np = of_find_compatible_node(NULL, NULL, "mediatek,camera_af_lens");
+	if (!np)
+		return false;
+	avail = of_device_is_available(np);
+	of_node_put(np);
+	return avail;
+#else
+	return false;
+#endif
+}
 
 static int __init MAINAF_i2C_init(void)
 {
@@ -845,13 +882,20 @@ static int __init MAINAF_i2C_init(void)
 	i2c_register_board_info(LENS_I2C_BUSNUM, &kd_lens_dev, 1);
 #endif
 
-	if (platform_device_register(&g_stAF_device)) {
-		LOG_INF("failed to register AF driver\n");
-		return -ENODEV;
+	if (!mainaf_has_dt_device()) {
+		if (platform_device_register(&g_stAF_device)) {
+			LOG_INF("failed to register AF device\n");
+			return -ENODEV;
+		}
+		g_af_pdev_registered = true;
 	}
 
 	if (platform_driver_register(&g_stAF_Driver)) {
 		LOG_INF("Failed to register AF driver\n");
+		if (g_af_pdev_registered) {
+			platform_device_unregister(&g_stAF_device);
+			g_af_pdev_registered = false;
+		}
 		return -ENODEV;
 	}
 
@@ -861,7 +905,10 @@ static int __init MAINAF_i2C_init(void)
 static void __exit MAINAF_i2C_exit(void)
 {
 	platform_driver_unregister(&g_stAF_Driver);
-	platform_device_unregister(&g_stAF_device);
+	if (g_af_pdev_registered) {
+		platform_device_unregister(&g_stAF_device);
+		g_af_pdev_registered = false;
+	}
 }
 module_init(MAINAF_i2C_init);
 module_exit(MAINAF_i2C_exit);
